@@ -44,7 +44,11 @@ without a restart.
 4. On the success page, follow the link to install the app on your
    organization.
 
-5. Disable the installer: use the button on the success page, or unset
+5. Add the app's icon: GitHub can't set it from the manifest, so the success
+   page offers it to download and links to the app's settings. There, under
+   **Display information**, click **Upload a logo**.
+
+6. Disable the installer: use the button on the success page, or unset
    `GITHUB_APP_INSTALLER_ENABLED`.
 
 Once an app is registered, the service refuses to exchange new installer
@@ -73,6 +77,8 @@ uses, such as `GITHUB_APP_ID`, and the names this service reads, such as
 
 3. Set the [permissions](#permissions) and [events](#events) below.
 4. Click **Create GitHub App**, and note the **App ID**.
+5. Under **Display information**, click **Upload a logo** and choose
+   [`assets/icon.png`](../assets/icon.png), the icon the Slack app uses too.
 
 [assets/github/manifest.json](../assets/github/manifest.json) holds the same
 settings as a manifest.

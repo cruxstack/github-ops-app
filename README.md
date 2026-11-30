@@ -19,7 +19,8 @@ AWS Lambda function.
   secret scanning alerts older than a threshold
 - **GitHub App installer** - Optionally create the GitHub App from a manifest
   with one click, using
-  [github-app-setup-go](https://github.com/cruxstack/github-app-setup-go)
+  [github-app-setup-go](https://github.com/cruxstack/github-app-setup-go),
+  and add its icon
 - **Slack notifications** - Reports for each feature, in per-feature channels
 - **Slack app setup** - Optionally create and install the Slack app from a
   setup page, with its slash command and icon
