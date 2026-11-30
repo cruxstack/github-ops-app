@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 	"github.com/cruxstack/github-ops-app/internal/app"
 	"github.com/cruxstack/github-ops-app/internal/config"
 	"github.com/cruxstack/github-ops-app/internal/fakes"
+	"github.com/cruxstack/github-ops-app/internal/slackapp"
 )
 
 var discard = slog.New(slog.DiscardHandler)
@@ -341,5 +344,109 @@ func TestDetach_SurvivesClientCancel(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if jobErr != nil {
 		t.Errorf("job context canceled with the request: %v", jobErr)
+	}
+}
+
+// slackAPI is a fake slackapp.API that installs into one workspace.
+type slackAPI struct{}
+
+func (slackAPI) CreateApp(context.Context, string, json.RawMessage) (slackapp.CreatedApp, error) {
+	return slackapp.CreatedApp{}, nil
+}
+
+func (slackAPI) SetIcon(context.Context, string, string, []byte) error { return nil }
+
+func (slackAPI) ExchangeCode(context.Context, string, string, string, string) (slackapp.Installation, error) {
+	return slackapp.Installation{BotToken: "xoxb-installed", TeamID: "T1", TeamName: "Acme", UserID: "U0ME"}, nil
+}
+
+func TestSlackSetup_InstallTurnsSlackOn(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), ".env")
+	e := &mapEnv{m: map[string]string{
+		"APP_GITHUB_ORG":             "acme",
+		"APP_GITHUB_APP_ID":          "1",
+		"APP_GITHUB_APP_PRIVATE_KEY": keyPEM(t),
+		"APP_GITHUB_WEBHOOK_SECRET":  "s",
+		"APP_BASE_PATH":              "/prod",
+		"APP_PUBLIC_URL":             "https://ops.example.com/prod",
+		"APP_SLACK_SETUP_ENABLED":    "true",
+		"APP_SLACK_CHANNEL":          "C0OPS",
+		"STORAGE_MODE":               "envfile",
+		"STORAGE_DIR":                envFile,
+	}}
+	boot, err := config.LoadBootstrap(e.env())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(boot, Options{
+		Mode:       ModeServer,
+		Logger:     discard,
+		Env:        e.env(),
+		SlackAPI:   slackAPI{},
+		AppOptions: []app.Option{app.WithGitHubClient(&fakes.GitHub{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if sc := svc.current.Load().Config().Slack; sc.Enabled || !sc.Pending {
+		t.Fatalf("before setup: slack = %+v", sc)
+	}
+	h := svc.Handler()
+
+	rec := get(t, h, http.MethodGet, "/prod/slack/setup")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Create the Slack app") {
+		t.Fatalf("setup page: %d", rec.Code)
+	}
+
+	// as if the page had created the app
+	err = slackapp.NewEnvFileStore(envFile).Save(t.Context(), map[string]string{
+		slackapp.EnvClientID:      "1.2",
+		slackapp.EnvClientSecret:  strings.Repeat("c", 32),
+		slackapp.EnvSigningSecret: strings.Repeat("s", 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = get(t, h, http.MethodGet, "/prod/slack/oauth/install")
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || err != nil {
+		t.Fatalf("install: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/prod/slack/oauth/callback?code=c&state="+loc.Query().Get("state"), nil)
+	for _, c := range rec.Result().Cookies() {
+		req.AddCookie(c)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Installed in Acme") {
+		t.Fatalf("callback: %d %s", rec.Code, rec.Body)
+	}
+
+	// the install reloads the configuration with the saved credentials
+	sc := svc.current.Load().Config().Slack
+	if !sc.Enabled || sc.Pending || sc.Token != "xoxb-installed" || !sc.CommandsEnabled() {
+		t.Errorf("after setup: slack = %+v", sc)
+	}
+	if rec := get(t, h, http.MethodPost, "/prod/slack/commands"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unsigned slash command: %d, want 401 from the app", rec.Code)
+	}
+}
+
+func TestSlackSetup_OffByDefault(t *testing.T) {
+	e := &mapEnv{m: map[string]string{
+		"APP_GITHUB_ORG":             "acme",
+		"APP_GITHUB_APP_ID":          "1",
+		"APP_GITHUB_APP_PRIVATE_KEY": keyPEM(t),
+		"APP_GITHUB_WEBHOOK_SECRET":  "s",
+	}}
+	svc := newService(t, e.env(), ModeServer, nil)
+	if err := svc.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(t, svc.Handler(), http.MethodGet, "/slack/setup"); rec.Code != http.StatusNotFound {
+		t.Errorf("slack setup without APP_SLACK_SETUP_ENABLED: %d, want 404", rec.Code)
 	}
 }

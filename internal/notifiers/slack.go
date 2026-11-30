@@ -2,8 +2,10 @@
 package notifiers
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -59,10 +61,17 @@ type Options struct {
 // SlackNotifier sends formatted messages to Slack channels.
 type SlackNotifier struct {
 	client       *slack.Client
+	httpClient   *http.Client
 	channels     SlackChannels
 	messages     SlackMessages
 	githubWebURL string
+	// replyHost is the only host command replies are sent to
+	replyHost string
 }
+
+// slackReplyHost is the host of the response URLs Slack sends with slash
+// commands.
+const slackReplyHost = "hooks.slack.com"
 
 var _ domain.Notifier = (*SlackNotifier)(nil)
 
@@ -81,12 +90,36 @@ func New(opts Options) *SlackNotifier {
 	if webURL == "" {
 		webURL = "https://github.com"
 	}
+	replyHost := slackReplyHost
+	if opts.APIURL != "" {
+		// tests point both at one mock server
+		if u, err := url.Parse(opts.APIURL); err == nil {
+			replyHost = u.Host
+		}
+	}
 	return &SlackNotifier{
 		client:       slack.New(opts.Token, slackOpts...),
+		httpClient:   httpClient,
 		channels:     opts.Channels,
 		messages:     opts.Messages,
 		githubWebURL: webURL,
+		replyHost:    replyHost,
 	}
+}
+
+// ReplyToCommand answers a slash command through its response URL, which
+// must be a Slack URL, so a forged job cannot make the app send requests
+// elsewhere.
+func (s *SlackNotifier) ReplyToCommand(ctx context.Context, responseURL, text string) error {
+	u, err := url.Parse(responseURL)
+	if err != nil || u.Host != s.replyHost || (u.Scheme != "https" && s.replyHost == slackReplyHost) {
+		return fmt.Errorf("failed to reply to slack command: response url is not a slack url")
+	}
+	msg := &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral}
+	if err := slack.PostWebhookCustomHTTPContext(ctx, responseURL, s.httpClient, msg); err != nil {
+		return fmt.Errorf("failed to reply to slack command: %w", err)
+	}
+	return nil
 }
 
 // channelFor returns the channel for a notification type, falling back to
@@ -98,18 +131,18 @@ func (s *SlackNotifier) channelFor(typeChannel string) string {
 	return s.channels.Default
 }
 
-// escape makes untrusted text safe to include in Slack mrkdwn, so text such
+// Escape makes untrusted text safe to include in Slack mrkdwn, so text such
 // as a PR title cannot mention channels or users or add links.
-func escape(s string) string {
+func Escape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
 // link returns a mrkdwn link with escaped text.
 func link(url, text string) string {
 	if url == "" {
-		return escape(text)
+		return Escape(text)
 	}
-	return fmt.Sprintf("<%s|%s>", escape(url), escape(text))
+	return fmt.Sprintf("<%s|%s>", Escape(url), Escape(text))
 }
 
 func mrkdwn(text string) *slack.TextBlockObject {

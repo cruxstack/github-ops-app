@@ -23,7 +23,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	// report time zones load from the binary, since lambda's runtime has
+	// no zoneinfo
+	_ "time/tzdata"
+
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/cruxstack/github-app-setup-go/configstore"
 	"github.com/cruxstack/github-app-setup-go/ssmresolver"
 
@@ -38,9 +44,23 @@ const (
 	DefaultOktaSyncSafetyThreshold   = 0.5
 	DefaultSecurityAlertsMinAgeDays  = 30
 	DefaultSecurityAlertsMinSeverity = domain.SeverityHigh
+	DefaultSlackAppName              = "GitHub Ops"
+	DefaultSlackCommand              = "/github-ops"
 	// MinAdminTokenLength is the shortest admin token accepted.
 	MinAdminTokenLength = 16
 )
+
+// How often a scheduled report that hasn't changed is posted again.
+const (
+	// ReportRepeatEveryRun posts every report after every run.
+	ReportRepeatEveryRun = "every-run"
+	// ReportRepeatDaily posts a report when it changes, and once a day
+	// when it hasn't.
+	ReportRepeatDaily = "daily"
+)
+
+// DefaultReportDailyTime is when the day's unchanged reports are due.
+var DefaultReportDailyTime = TimeOfDay{Hour: 9}
 
 // Default lists for unset variables.
 var (
@@ -70,6 +90,7 @@ type Config struct {
 	Okta           Okta
 	SecurityAlerts SecurityAlerts
 	Slack          Slack
+	Reports        Reports
 }
 
 // Bootstrap is the configuration needed before the rest can be loaded: how
@@ -81,6 +102,7 @@ type Bootstrap struct {
 	LogLevel  slog.Level
 	Server    Server
 	Installer Installer
+	SlackApp  SlackApp
 }
 
 // Server configures the HTTP server.
@@ -96,18 +118,38 @@ type Server struct {
 	PublicURL string
 }
 
-// Installer configures the GitHub App manifest installer.
+// Installer configures the GitHub App manifest installer, and where it and
+// the Slack setup save credentials.
 type Installer struct {
 	Enabled bool
-	// StorageMode is where the installer saves credentials: envfile or
+	// StorageMode is where the installers save credentials: envfile or
 	// aws-ssm.
 	StorageMode string
 	// StorageDir is the env file path for the envfile mode.
 	StorageDir string
+	// SSMParameterPrefix is the parameter path for the aws-ssm mode.
+	SSMParameterPrefix string
+	// SSMKMSKeyID encrypts the parameters the aws-ssm mode writes; empty
+	// uses the aws/ssm key.
+	SSMKMSKeyID string
 	// GitHubOrg is the organization the app is created in.
 	GitHubOrg string
 	// GitHubURL is the GitHub web URL the app is created on.
 	GitHubURL string
+}
+
+// SlackApp describes the Slack app: what the setup page creates, and the
+// slash command it answers.
+type SlackApp struct {
+	// SetupEnabled serves /slack/setup, which creates and installs the
+	// Slack app and saves its credentials where the GitHub App installer
+	// saves its own. While it is enabled, Slack credentials it hasn't saved
+	// yet are not an error.
+	SetupEnabled bool
+	// Name is the app's name in Slack.
+	Name string
+	// Command is the slash command, such as /github-ops.
+	Command string
 }
 
 // GitHub configures the GitHub App.
@@ -155,10 +197,20 @@ type SecurityAlerts struct {
 	MinSeverity string
 }
 
-// Slack configures notifications.
+// Slack configures notifications and the slash command.
 type Slack struct {
-	Enabled               bool
-	Token                 string
+	// Enabled is true when the token and channel are set.
+	Enabled bool
+	// Pending is true while the Slack setup is enabled and the token or
+	// channel isn't set yet. Slack stays off until both are.
+	Pending bool
+	Token   string
+	// SigningSecret verifies requests from Slack. Setting it, with Enabled,
+	// turns on the slash command.
+	SigningSecret string
+	// CommandAllowedUsers are the Slack user IDs that may run the slash
+	// command's actions. Anyone may ask it for help.
+	CommandAllowedUsers   []string
 	Channel               string
 	ChannelPRBypass       string
 	ChannelOktaSync       string
@@ -166,6 +218,34 @@ type Slack struct {
 	ChannelSecurityAlerts string
 	PRBypassFooterNote    string
 	APIURL                string
+}
+
+// CommandsEnabled returns true when the slash command is turned on.
+func (s Slack) CommandsEnabled() bool {
+	return s.Enabled && s.SigningSecret != ""
+}
+
+// Reports configures how often scheduled reports are posted to Slack.
+type Reports struct {
+	// Repeat is ReportRepeatEveryRun or ReportRepeatDaily.
+	Repeat string
+	// DailyTime is when, in Location, the day's unchanged reports are due.
+	// They post at the first run on or after it.
+	DailyTime TimeOfDay
+	Location  *time.Location
+	// StateSSMPrefix or StateFile is where what each report last posted is
+	// kept. With neither, it is kept in memory and lost on restart.
+	StateSSMPrefix string
+	StateFile      string
+}
+
+// TimeOfDay is a wall clock time.
+type TimeOfDay struct {
+	Hour, Minute int
+}
+
+func (t TimeOfDay) String() string {
+	return fmt.Sprintf("%02d:%02d", t.Hour, t.Minute)
 }
 
 // Env is where configuration is read from.
@@ -219,7 +299,8 @@ func Load(ctx context.Context, env Env) (*Config, error) {
 	}
 	cfg.Okta = r.okta()
 	cfg.SecurityAlerts = r.securityAlerts()
-	cfg.Slack = r.slack()
+	cfg.Slack = r.slack(cfg.SlackApp.SetupEnabled)
+	cfg.Reports = r.reports()
 
 	if err := r.err(); err != nil {
 		return nil, err
@@ -379,6 +460,12 @@ func (r *reader) pem(key string) []byte {
 
 var (
 	basePathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+	// slackCommandPattern matches the slash commands Slack accepts
+	slackCommandPattern = regexp.MustCompile(`^/[a-z0-9][a-z0-9_-]{0,30}$`)
+	// slackUserPattern matches Slack user IDs
+	slackUserPattern = regexp.MustCompile(`^[UW][A-Z0-9]{2,}$`)
+	// ssmPrefixPattern matches parameter paths that end with a slash
+	ssmPrefixPattern = regexp.MustCompile(`^/([A-Za-z0-9_.-]+/)+$`)
 	// githubOrgPattern matches organization logins.
 	githubOrgPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	hostnamePattern  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$`)
@@ -433,22 +520,41 @@ func (r *reader) bootstrap() *Bootstrap {
 	if b.Installer.StorageDir == "" {
 		b.Installer.StorageDir = "./.env"
 	}
+	b.Installer.SSMParameterPrefix = r.plain(configstore.EnvAWSSSMParameterPfx)
+	b.Installer.SSMKMSKeyID = r.plain(configstore.EnvAWSSSMKMSKeyID)
 	b.Installer.GitHubOrg = r.str("APP_GITHUB_ORG")
 	b.Installer.GitHubURL = DefaultGitHubWebURL
 	if api := r.str("APP_GITHUB_BASE_URL"); api != "" {
 		b.Installer.GitHubURL = webURLFromAPI(api)
 	}
-	if b.Installer.Enabled {
-		if b.Installer.GitHubOrg == "" {
-			r.fail(errors.New("APP_GITHUB_ORG is required when the installer is enabled"))
-		}
+
+	b.SlackApp = SlackApp{
+		SetupEnabled: r.bool("APP_SLACK_SETUP_ENABLED", false),
+		Name:         r.str("APP_SLACK_APP_NAME"),
+		Command:      r.str("APP_SLACK_COMMAND"),
+	}
+	if b.SlackApp.Name == "" {
+		b.SlackApp.Name = DefaultSlackAppName
+	} else if len([]rune(b.SlackApp.Name)) > 35 {
+		r.fail(fmt.Errorf("APP_SLACK_APP_NAME: %q is longer than slack's 35 characters", b.SlackApp.Name))
+	}
+	if b.SlackApp.Command == "" {
+		b.SlackApp.Command = DefaultSlackCommand
+	} else if !slackCommandPattern.MatchString(b.SlackApp.Command) {
+		r.fail(fmt.Errorf("APP_SLACK_COMMAND: %q is not a slash command, such as /github-ops", b.SlackApp.Command))
+	}
+
+	if b.Installer.Enabled && b.Installer.GitHubOrg == "" {
+		r.fail(errors.New("APP_GITHUB_ORG is required when the installer is enabled"))
+	}
+	if b.Installer.Enabled || b.SlackApp.SetupEnabled {
 		switch b.Installer.StorageMode {
 		case configstore.StorageModeEnvFile:
 			if r.has("AWS_LAMBDA_FUNCTION_NAME") {
 				r.fail(fmt.Errorf("%s=%s does not persist in lambda: use %s", configstore.EnvStorageMode, configstore.StorageModeEnvFile, configstore.StorageModeAWSSSM))
 			}
 		case configstore.StorageModeAWSSSM:
-			if r.plain(configstore.EnvAWSSSMParameterPfx) == "" {
+			if b.Installer.SSMParameterPrefix == "" {
 				r.fail(fmt.Errorf("%s is required when %s is %s", configstore.EnvAWSSSMParameterPfx, configstore.EnvStorageMode, configstore.StorageModeAWSSSM))
 			}
 		default:
@@ -593,9 +699,11 @@ func (r *reader) securityAlerts() SecurityAlerts {
 	return s
 }
 
-func (r *reader) slack() Slack {
+func (r *reader) slack(setup bool) Slack {
 	s := Slack{
-		Token:                 r.raw("APP_SLACK_TOKEN"),
+		Token:                 strings.TrimSpace(r.credential("APP_SLACK_TOKEN", setup)),
+		SigningSecret:         strings.TrimSpace(r.credential("APP_SLACK_SIGNING_SECRET", setup)),
+		CommandAllowedUsers:   r.list("APP_SLACK_COMMAND_ALLOWED_USERS", nil),
 		Channel:               r.str("APP_SLACK_CHANNEL"),
 		ChannelPRBypass:       r.str("APP_SLACK_CHANNEL_PR_BYPASS"),
 		ChannelOktaSync:       r.str("APP_SLACK_CHANNEL_OKTA_SYNC"),
@@ -604,21 +712,117 @@ func (r *reader) slack() Slack {
 		PRBypassFooterNote:    r.str("APP_SLACK_FOOTER_NOTE_PR_BYPASS"),
 		APIURL:                r.url("APP_SLACK_API_URL"),
 	}
-	s.Token = strings.TrimSpace(s.Token)
-	s.Enabled = s.Token != "" || s.Channel != ""
-	if s.Enabled {
-		if s.Token == "" {
-			r.fail(errors.New("APP_SLACK_TOKEN is required when APP_SLACK_CHANNEL is set"))
-		}
-		if s.Channel == "" {
-			r.fail(errors.New("APP_SLACK_CHANNEL is required when APP_SLACK_TOKEN is set"))
+	for _, user := range s.CommandAllowedUsers {
+		if !slackUserPattern.MatchString(user) {
+			r.fail(fmt.Errorf("APP_SLACK_COMMAND_ALLOWED_USERS: %q is not a slack user id, such as U0123ABCD", user))
 		}
 	}
+
+	switch {
+	case s.Token != "" && s.Channel != "":
+		s.Enabled = true
+	case setup:
+		// the setup page saves the token, and the channel may be set after
+		s.Pending = true
+	case s.Token != "":
+		r.fail(errors.New("APP_SLACK_CHANNEL is required when APP_SLACK_TOKEN is set"))
+	case s.Channel != "":
+		r.fail(errors.New("APP_SLACK_TOKEN is required when APP_SLACK_CHANNEL is set"))
+	}
+	if !setup {
+		if s.SigningSecret != "" && !s.Enabled {
+			r.fail(errors.New("APP_SLACK_SIGNING_SECRET requires APP_SLACK_TOKEN and APP_SLACK_CHANNEL"))
+		}
+		if len(s.CommandAllowedUsers) > 0 && s.SigningSecret == "" {
+			r.fail(errors.New("APP_SLACK_COMMAND_ALLOWED_USERS requires APP_SLACK_SIGNING_SECRET"))
+		}
+	}
+
 	if s.APIURL != "" {
 		// the slack client appends method names to this url
 		s.APIURL += "/"
 	}
 	return s
+}
+
+// credential returns a secret value. While pending is true, the secret may
+// not have been saved yet, so an SSM parameter that doesn't exist reads as
+// unset instead of failing.
+func (r *reader) credential(key string, pending bool) string {
+	v := r.plain(key)
+	if !pending || !ssmresolver.IsSSMARN(v) {
+		return r.raw(key)
+	}
+	resolved, err := r.resolveSSM(v)
+	var notFound *ssmtypes.ParameterNotFound
+	if errors.As(err, &notFound) {
+		return ""
+	}
+	if err != nil {
+		r.fail(fmt.Errorf("%s: %w", key, err))
+		return ""
+	}
+	return resolved
+}
+
+func (r *reader) reports() Reports {
+	rep := Reports{Repeat: ReportRepeatEveryRun, DailyTime: DefaultReportDailyTime, Location: time.UTC}
+	switch v := strings.ToLower(r.str("APP_REPORT_REPEAT")); v {
+	case "":
+	case ReportRepeatEveryRun, ReportRepeatDaily:
+		rep.Repeat = v
+	default:
+		r.fail(fmt.Errorf("APP_REPORT_REPEAT: %q is not one of %s, %s", v, ReportRepeatEveryRun, ReportRepeatDaily))
+	}
+	daily := rep.Repeat == ReportRepeatDaily
+
+	// settings that only apply to daily reports are errors otherwise, so a
+	// typo in APP_REPORT_REPEAT doesn't go unnoticed
+	dailyOnly := func(key string) {
+		if !daily {
+			r.fail(fmt.Errorf("%s requires APP_REPORT_REPEAT=%s", key, ReportRepeatDaily))
+		}
+	}
+	if v := r.str("APP_REPORT_DAILY_TIME"); v != "" {
+		dailyOnly("APP_REPORT_DAILY_TIME")
+		t, err := time.Parse("15:04", v)
+		if err != nil {
+			r.fail(fmt.Errorf("APP_REPORT_DAILY_TIME: %q is not a 24-hour time, such as 09:00", v))
+		} else {
+			rep.DailyTime = TimeOfDay{Hour: t.Hour(), Minute: t.Minute()}
+		}
+	}
+	if v := r.str("APP_REPORT_TIMEZONE"); v != "" {
+		dailyOnly("APP_REPORT_TIMEZONE")
+		loc, err := time.LoadLocation(v)
+		if err != nil {
+			r.fail(fmt.Errorf("APP_REPORT_TIMEZONE: %q is not a time zone, such as America/New_York", v))
+		} else {
+			rep.Location = loc
+		}
+	}
+
+	rep.StateSSMPrefix = r.str("APP_STATE_SSM_PREFIX")
+	rep.StateFile = r.str("APP_STATE_FILE")
+	if rep.StateSSMPrefix != "" {
+		dailyOnly("APP_STATE_SSM_PREFIX")
+		if !ssmPrefixPattern.MatchString(rep.StateSSMPrefix) {
+			r.fail(fmt.Errorf("APP_STATE_SSM_PREFIX: %q must start and end with a slash, such as /github-ops-app/state/", rep.StateSSMPrefix))
+		}
+	}
+	if rep.StateFile != "" {
+		dailyOnly("APP_STATE_FILE")
+	}
+	inLambda := r.has("AWS_LAMBDA_FUNCTION_NAME")
+	switch {
+	case rep.StateSSMPrefix != "" && rep.StateFile != "":
+		r.fail(errors.New("APP_STATE_SSM_PREFIX and APP_STATE_FILE are mutually exclusive"))
+	case inLambda && rep.StateFile != "":
+		r.fail(errors.New("APP_STATE_FILE does not persist in lambda: use APP_STATE_SSM_PREFIX"))
+	case inLambda && daily && rep.StateSSMPrefix == "":
+		r.fail(fmt.Errorf("APP_STATE_SSM_PREFIX is required in lambda when APP_REPORT_REPEAT is %s", ReportRepeatDaily))
+	}
+	return rep
 }
 
 // ShouldMonitorBranch returns true if merges into branch are checked for
@@ -639,11 +843,12 @@ func (c *Config) ShouldMonitorBranch(branch string) bool {
 // RedactedConfig is the configuration with secrets redacted, safe to log or
 // return from the admin API.
 type RedactedConfig struct {
-	LogLevel         string `json:"log_level"`
-	BasePath         string `json:"base_path"`
-	PublicURL        string `json:"public_url"`
-	InstallerEnabled bool   `json:"installer_enabled"`
-	AdminToken       string `json:"admin_token"`
+	LogLevel          string `json:"log_level"`
+	BasePath          string `json:"base_path"`
+	PublicURL         string `json:"public_url"`
+	InstallerEnabled  bool   `json:"installer_enabled"`
+	SlackSetupEnabled bool   `json:"slack_setup_enabled"`
+	AdminToken        string `json:"admin_token"`
 
 	GitHubOrg            string `json:"github_org"`
 	GitHubAppID          int64  `json:"github_app_id"`
@@ -670,13 +875,24 @@ type RedactedConfig struct {
 	SecurityAlertsMinAgeDays  int    `json:"security_alerts_min_age_days"`
 	SecurityAlertsMinSeverity string `json:"security_alerts_min_severity"`
 
-	SlackEnabled               bool   `json:"slack_enabled"`
-	SlackToken                 string `json:"slack_token"`
-	SlackChannel               string `json:"slack_channel"`
-	SlackChannelPRBypass       string `json:"slack_channel_pr_bypass"`
-	SlackChannelOktaSync       string `json:"slack_channel_okta_sync"`
-	SlackChannelOrphanedUsers  string `json:"slack_channel_orphaned_users"`
-	SlackChannelSecurityAlerts string `json:"slack_channel_security_alerts"`
+	SlackEnabled               bool     `json:"slack_enabled"`
+	SlackPending               bool     `json:"slack_pending"`
+	SlackToken                 string   `json:"slack_token"`
+	SlackSigningSecret         string   `json:"slack_signing_secret"`
+	SlackAppName               string   `json:"slack_app_name"`
+	SlackCommand               string   `json:"slack_command"`
+	SlackCommandAllowedUsers   []string `json:"slack_command_allowed_users"`
+	SlackChannel               string   `json:"slack_channel"`
+	SlackChannelPRBypass       string   `json:"slack_channel_pr_bypass"`
+	SlackChannelOktaSync       string   `json:"slack_channel_okta_sync"`
+	SlackChannelOrphanedUsers  string   `json:"slack_channel_orphaned_users"`
+	SlackChannelSecurityAlerts string   `json:"slack_channel_security_alerts"`
+
+	ReportRepeat         string `json:"report_repeat"`
+	ReportDailyTime      string `json:"report_daily_time"`
+	ReportTimezone       string `json:"report_timezone"`
+	ReportStateSSMPrefix string `json:"report_state_ssm_prefix"`
+	ReportStateFile      string `json:"report_state_file"`
 }
 
 const redactedValue = "***REDACTED***"
@@ -691,11 +907,12 @@ func redact[T string | []byte](v T) string {
 // Redacted returns the configuration with secrets redacted.
 func (c *Config) Redacted() RedactedConfig {
 	return RedactedConfig{
-		LogLevel:         c.LogLevel.String(),
-		BasePath:         c.Server.BasePath,
-		PublicURL:        c.Server.PublicURL,
-		InstallerEnabled: c.Installer.Enabled,
-		AdminToken:       redact(c.AdminToken),
+		LogLevel:          c.LogLevel.String(),
+		BasePath:          c.Server.BasePath,
+		PublicURL:         c.Server.PublicURL,
+		InstallerEnabled:  c.Installer.Enabled,
+		SlackSetupEnabled: c.SlackApp.SetupEnabled,
+		AdminToken:        redact(c.AdminToken),
 
 		GitHubOrg:            c.GitHub.Org,
 		GitHubAppID:          c.GitHub.AppID,
@@ -723,11 +940,22 @@ func (c *Config) Redacted() RedactedConfig {
 		SecurityAlertsMinSeverity: c.SecurityAlerts.MinSeverity,
 
 		SlackEnabled:               c.Slack.Enabled,
+		SlackPending:               c.Slack.Pending,
 		SlackToken:                 redact(c.Slack.Token),
+		SlackSigningSecret:         redact(c.Slack.SigningSecret),
+		SlackAppName:               c.SlackApp.Name,
+		SlackCommand:               c.SlackApp.Command,
+		SlackCommandAllowedUsers:   c.Slack.CommandAllowedUsers,
 		SlackChannel:               c.Slack.Channel,
 		SlackChannelPRBypass:       c.Slack.ChannelPRBypass,
 		SlackChannelOktaSync:       c.Slack.ChannelOktaSync,
 		SlackChannelOrphanedUsers:  c.Slack.ChannelOrphanedUsers,
 		SlackChannelSecurityAlerts: c.Slack.ChannelSecurityAlerts,
+
+		ReportRepeat:         c.Reports.Repeat,
+		ReportDailyTime:      c.Reports.DailyTime.String(),
+		ReportTimezone:       c.Reports.Location.String(),
+		ReportStateSSMPrefix: c.Reports.StateSSMPrefix,
+		ReportStateFile:      c.Reports.StateFile,
 	}
 }

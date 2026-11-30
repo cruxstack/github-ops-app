@@ -74,7 +74,7 @@ func checkLimits(t *testing.T, p posted) {
 }
 
 func TestEscape(t *testing.T) {
-	got := escape("<!channel> & <https://evil.example|click>")
+	got := Escape("<!channel> & <https://evil.example|click>")
 	want := "&lt;!channel&gt; &amp; &lt;https://evil.example|click&gt;"
 	if got != want {
 		t.Errorf("escape = %q, want %q", got, want)
@@ -254,5 +254,32 @@ func TestTruncateRunes(t *testing.T) {
 	}
 	if got := truncateRunes("abc", 10); got != "abc" {
 		t.Errorf("truncateRunes = %q", got)
+	}
+}
+
+func TestReplyToCommand(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode reply: %v", err)
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(srv.Close)
+
+	n := New(Options{Token: "xoxb-test", APIURL: srv.URL + "/api/"})
+	if err := n.ReplyToCommand(context.Background(), srv.URL+"/commands/T1/1/abc", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if got["text"] != "done" || got["response_type"] != "ephemeral" || got["replace_original"] != false {
+		t.Errorf("reply = %v", got)
+	}
+
+	// only slack's response urls are accepted
+	n = New(Options{Token: "xoxb-test"})
+	for _, u := range []string{srv.URL + "/commands", "http://hooks.slack.com/commands/T1", "https://example.com/commands", "::"} {
+		if err := n.ReplyToCommand(context.Background(), u, "done"); err == nil {
+			t.Errorf("reply sent to %q", u)
+		}
 	}
 }

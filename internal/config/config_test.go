@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
 
 const testPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----"
@@ -179,6 +183,23 @@ func TestLoad_Errors(t *testing.T) {
 		{"installer files mode", with(map[string]string{"GITHUB_APP_INSTALLER_ENABLED": "true", "STORAGE_MODE": "files"}), "not supported"},
 		{"installer ssm without prefix", with(map[string]string{"GITHUB_APP_INSTALLER_ENABLED": "true", "STORAGE_MODE": "aws-ssm"}), "AWS_SSM_PARAMETER_PREFIX"},
 		{"installer envfile in lambda", with(map[string]string{"GITHUB_APP_INSTALLER_ENABLED": "true", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "does not persist in lambda"},
+		{"slack setup ssm without prefix", with(map[string]string{"APP_SLACK_SETUP_ENABLED": "true", "STORAGE_MODE": "aws-ssm"}), "AWS_SSM_PARAMETER_PREFIX"},
+		{"slack setup envfile in lambda", with(map[string]string{"APP_SLACK_SETUP_ENABLED": "true", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "does not persist in lambda"},
+		{"slack command", with(map[string]string{"APP_SLACK_COMMAND": "github-ops"}), "APP_SLACK_COMMAND"},
+		{"slack app name", with(map[string]string{"APP_SLACK_APP_NAME": strings.Repeat("x", 36)}), "35 characters"},
+		{"slack signing secret alone", with(map[string]string{"APP_SLACK_SIGNING_SECRET": "s"}), "APP_SLACK_SIGNING_SECRET requires"},
+		{"slack allowed users alone", with(map[string]string{"APP_SLACK_TOKEN": "xoxb", "APP_SLACK_CHANNEL": "C1", "APP_SLACK_COMMAND_ALLOWED_USERS": "U1AB"}), "requires APP_SLACK_SIGNING_SECRET"},
+		{"slack allowed user id", with(map[string]string{"APP_SLACK_COMMAND_ALLOWED_USERS": "@alice"}), "not a slack user id"},
+		{"report repeat", with(map[string]string{"APP_REPORT_REPEAT": "hourly"}), "APP_REPORT_REPEAT"},
+		{"report time without daily", with(map[string]string{"APP_REPORT_DAILY_TIME": "08:00"}), "requires APP_REPORT_REPEAT=daily"},
+		{"report zone without daily", with(map[string]string{"APP_REPORT_TIMEZONE": "UTC"}), "requires APP_REPORT_REPEAT=daily"},
+		{"state without daily", with(map[string]string{"APP_STATE_FILE": "state.json"}), "requires APP_REPORT_REPEAT=daily"},
+		{"report time", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_REPORT_DAILY_TIME": "9am"}), "24-hour time"},
+		{"report zone", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_REPORT_TIMEZONE": "Mars/Olympus"}), "not a time zone"},
+		{"state prefix", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_STATE_SSM_PREFIX": "/ops/state"}), "start and end with a slash"},
+		{"state both", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_STATE_SSM_PREFIX": "/s/", "APP_STATE_FILE": "s.json"}), "mutually exclusive"},
+		{"state file in lambda", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_STATE_FILE": "s.json", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "does not persist in lambda"},
+		{"no state in lambda", with(map[string]string{"APP_REPORT_REPEAT": "daily", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "APP_STATE_SSM_PREFIX is required in lambda"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,6 +208,127 @@ func TestLoad_Errors(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoad_SlackCommands(t *testing.T) {
+	cfg, err := load(t, with(map[string]string{
+		"APP_SLACK_TOKEN":                 "xoxb-1",
+		"APP_SLACK_CHANNEL":               "C1",
+		"APP_SLACK_SIGNING_SECRET":        "signing",
+		"APP_SLACK_COMMAND_ALLOWED_USERS": "U0123ABCD, W0123ABCD",
+		"APP_SLACK_COMMAND":               "/ops",
+		"APP_SLACK_APP_NAME":              "Ops",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Slack.CommandsEnabled() || cfg.Slack.Pending || strings.Join(cfg.Slack.CommandAllowedUsers, ",") != "U0123ABCD,W0123ABCD" {
+		t.Errorf("slack = %+v", cfg.Slack)
+	}
+	if cfg.SlackApp.Command != "/ops" || cfg.SlackApp.Name != "Ops" || cfg.SlackApp.SetupEnabled {
+		t.Errorf("slack app = %+v", cfg.SlackApp)
+	}
+
+	cfg, err = load(t, baseEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Slack.CommandsEnabled() || cfg.SlackApp.Command != DefaultSlackCommand || cfg.SlackApp.Name != DefaultSlackAppName {
+		t.Errorf("defaults: slack = %+v, slack app = %+v", cfg.Slack, cfg.SlackApp)
+	}
+}
+
+func TestLoad_SlackSetupPending(t *testing.T) {
+	tokenARN := "arn:aws:ssm:us-east-1:123456789012:parameter/ops/APP_SLACK_TOKEN"
+	secretARN := "arn:aws:ssm:us-east-1:123456789012:parameter/ops/APP_SLACK_SIGNING_SECRET"
+	m := with(map[string]string{
+		"APP_SLACK_SETUP_ENABLED":  "true",
+		"STORAGE_MODE":             "aws-ssm",
+		"AWS_SSM_PARAMETER_PREFIX": "/ops/",
+		"APP_SLACK_TOKEN":          tokenARN,
+		"APP_SLACK_SIGNING_SECRET": secretARN,
+		"APP_SLACK_CHANNEL":        "C1",
+	})
+	saved := map[string]string{}
+	env := envOf(m)
+	env.ResolveSSM = func(_ context.Context, arn string) (string, error) {
+		if v, ok := saved[arn]; ok {
+			return v, nil
+		}
+		return "", fmt.Errorf("failed to get parameter: %w", &ssmtypes.ParameterNotFound{})
+	}
+
+	// before the setup page saves the credentials, slack is pending
+	cfg, err := Load(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Slack.Enabled || !cfg.Slack.Pending || cfg.Slack.CommandsEnabled() {
+		t.Errorf("before setup: slack = %+v", cfg.Slack)
+	}
+	if cfg.Installer.SSMParameterPrefix != "/ops/" {
+		t.Errorf("installer = %+v", cfg.Installer)
+	}
+
+	saved[tokenARN], saved[secretARN] = "xoxb-1", "signing"
+	cfg, err = Load(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Slack.Enabled || cfg.Slack.Pending || !cfg.Slack.CommandsEnabled() {
+		t.Errorf("after setup: slack = %+v", cfg.Slack)
+	}
+
+	// a channel can be set after the app is installed
+	delete(m, "APP_SLACK_CHANNEL")
+	if cfg, err = Load(context.Background(), env); err != nil || !cfg.Slack.Pending {
+		t.Errorf("without a channel: err = %v, slack = %+v", err, cfg.Slack)
+	}
+
+	// other ssm failures are still errors
+	env.ResolveSSM = func(context.Context, string) (string, error) { return "", errors.New("access denied") }
+	if _, err := Load(context.Background(), env); err == nil || !strings.Contains(err.Error(), "access denied") {
+		t.Errorf("error = %v, want the ssm failure", err)
+	}
+
+	// without the setup page, a missing parameter is an error
+	m["APP_SLACK_SETUP_ENABLED"] = "false"
+	env.ResolveSSM = func(context.Context, string) (string, error) {
+		return "", fmt.Errorf("failed to get parameter: %w", &ssmtypes.ParameterNotFound{})
+	}
+	if _, err := Load(context.Background(), env); err == nil {
+		t.Error("missing slack token parameter loaded without the setup page")
+	}
+}
+
+func TestLoad_Reports(t *testing.T) {
+	cfg, err := load(t, baseEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := cfg.Reports; r.Repeat != ReportRepeatEveryRun || r.DailyTime != DefaultReportDailyTime || r.Location != time.UTC {
+		t.Errorf("defaults = %+v", r)
+	}
+
+	cfg, err = load(t, with(map[string]string{
+		"APP_REPORT_REPEAT":        "Daily",
+		"APP_REPORT_DAILY_TIME":    "08:30",
+		"APP_REPORT_TIMEZONE":      "America/New_York",
+		"APP_STATE_SSM_PREFIX":     "/ops/state/",
+		"AWS_LAMBDA_FUNCTION_NAME": "fn",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Reports
+	if r.Repeat != ReportRepeatDaily || r.DailyTime.String() != "08:30" || r.Location.String() != "America/New_York" || r.StateSSMPrefix != "/ops/state/" {
+		t.Errorf("reports = %+v", r)
+	}
+
+	// outside lambda, state may be kept in memory
+	if _, err := load(t, with(map[string]string{"APP_REPORT_REPEAT": "daily"})); err != nil {
+		t.Errorf("daily without a state store: %v", err)
 	}
 }
 
@@ -301,7 +443,7 @@ func TestWebURLFromAPI(t *testing.T) {
 }
 
 func TestRedacted(t *testing.T) {
-	cfg, err := load(t, with(map[string]string{"APP_ADMIN_TOKEN": "0123456789abcdef", "APP_SLACK_TOKEN": "xoxb-secret", "APP_SLACK_CHANNEL": "C1"}))
+	cfg, err := load(t, with(map[string]string{"APP_ADMIN_TOKEN": "0123456789abcdef", "APP_SLACK_TOKEN": "xoxb-secret", "APP_SLACK_CHANNEL": "C1", "APP_SLACK_SIGNING_SECRET": "signing-secret"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +451,7 @@ func TestRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"0123456789abcdef", "xoxb-secret", "whsec", "BEGIN RSA"} {
+	for _, secret := range []string{"0123456789abcdef", "xoxb-secret", "signing-secret", "whsec", "BEGIN RSA"} {
 		if strings.Contains(string(raw), secret) {
 			t.Errorf("redacted config leaks %q", secret)
 		}

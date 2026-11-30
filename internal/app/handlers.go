@@ -18,9 +18,11 @@ func (a *App) RunScheduled(ctx context.Context, action string) error {
 	a.logger.InfoContext(ctx, "running scheduled action", "action", action)
 	switch action {
 	case ActionOktaSync:
-		return a.runOktaSync(ctx)
+		_, err := a.runOktaSync(ctx, false)
+		return err
 	case ActionSecurityAlerts:
-		return a.runSecurityAlerts(ctx)
+		_, err := a.runSecurityAlerts(ctx, false)
+		return err
 	case ActionSlackTest:
 		return a.runSlackTest(ctx)
 	default:
@@ -178,13 +180,13 @@ func (a *App) syncAfterExternalChange(ctx context.Context, eventType, action str
 	log.InfoContext(ctx, "external team change detected, syncing okta groups")
 	if a.background != nil {
 		a.background.Go(func(ctx context.Context) {
-			if err := a.runOktaSync(ctx); err != nil {
+			if _, err := a.runOktaSync(ctx, false); err != nil {
 				a.logger.ErrorContext(ctx, "okta sync failed", "trigger", eventType, "error", err.Error())
 			}
 		})
 		return WebhookQueued, nil
 	}
-	if err := a.runOktaSync(ctx); err != nil {
+	if _, err := a.runOktaSync(ctx, false); err != nil {
 		return "", err
 	}
 	return WebhookProcessed, nil
@@ -236,60 +238,77 @@ func (a *App) setManagedTeams(result *domain.SyncResult) {
 	a.managedTeams = managed
 }
 
+// syncSummary counts what an okta sync did.
+type syncSummary struct {
+	// queued is true when another sync was running, so this one was queued
+	// to run after it
+	queued                        bool
+	teams, added, removed, failed int
+}
+
 // runOktaSync syncs Okta groups to GitHub teams. A sync requested while
 // another is running doesn't start a second one: the running sync runs once
 // more when it finishes, whether or not it failed, so it picks up the latest
-// changes. The follow-up gets its own JobTimeout.
-func (a *App) runOktaSync(ctx context.Context) error {
+// changes. The follow-up gets its own JobTimeout. requested is true when
+// someone asked for the sync, so its reports are posted even if unchanged.
+func (a *App) runOktaSync(ctx context.Context, requested bool) (syncSummary, error) {
 	if a.okta == nil {
-		return fmt.Errorf("okta sync: %w", domain.ErrFeatureDisabled)
+		return syncSummary{}, fmt.Errorf("okta sync: %w", domain.ErrFeatureDisabled)
 	}
 
 	a.syncMu.Lock()
 	if a.syncRunning {
 		a.syncPending = true
+		a.syncPendingRequested = a.syncPendingRequested || requested
 		a.syncMu.Unlock()
 		a.logger.InfoContext(ctx, "okta sync already running, queued a follow-up sync")
-		return nil
+		return syncSummary{queued: true}, nil
 	}
 	a.syncRunning = true
 	a.syncMu.Unlock()
 
-	err := a.oktaSyncOnce(ctx)
-	for a.takePendingSync() {
+	summary, err := a.oktaSyncOnce(ctx, requested)
+	for {
+		followUpRequested, ok := a.takePendingSync()
+		if !ok {
+			break
+		}
 		a.logger.InfoContext(ctx, "running queued okta sync")
 		followUp, cancel := context.WithTimeout(context.WithoutCancel(ctx), JobTimeout)
-		err = errors.Join(err, a.oktaSyncOnce(followUp))
+		s, followUpErr := a.oktaSyncOnce(followUp, followUpRequested)
 		cancel()
+		summary, err = s, errors.Join(err, followUpErr)
 	}
-	return err
+	return summary, err
 }
 
-// takePendingSync returns true and clears the pending flag if a sync was
-// queued; otherwise it marks the sync as finished.
-func (a *App) takePendingSync() bool {
+// takePendingSync returns true, and whether someone asked for it, and
+// clears the pending flag if a sync was queued; otherwise it marks the sync
+// as finished.
+func (a *App) takePendingSync() (requested, ok bool) {
 	a.syncMu.Lock()
 	defer a.syncMu.Unlock()
 	if a.syncPending {
-		a.syncPending = false
-		return true
+		requested = a.syncPendingRequested
+		a.syncPending, a.syncPendingRequested = false, false
+		return requested, true
 	}
 	a.syncRunning = false
-	return false
+	return false, false
 }
 
-func (a *App) oktaSyncOnce(ctx context.Context) error {
+func (a *App) oktaSyncOnce(ctx context.Context, requested bool) (syncSummary, error) {
 	syncer := teamsync.NewSyncer(a.okta, a.github, a.cfg.Okta.SyncRules, a.cfg.Okta.SyncSafetyThreshold, a.logger)
 	result, syncErr := syncer.Sync(ctx)
 	if result == nil {
-		return fmt.Errorf("okta sync failed: %w", syncErr)
+		return syncSummary{}, fmt.Errorf("okta sync failed: %w", syncErr)
 	}
 	a.setManagedTeams(result)
 
-	var added, removed, failed int
+	summary := syncSummary{teams: len(result.Reports)}
 	for _, r := range result.Reports {
-		added += len(r.MembersAdded)
-		removed += len(r.MembersRemoved)
+		summary.added += len(r.MembersAdded)
+		summary.removed += len(r.MembersRemoved)
 		attrs := []any{
 			"rule", r.Rule,
 			"okta_group", r.OktaGroup,
@@ -300,38 +319,43 @@ func (a *App) oktaSyncOnce(ctx context.Context) error {
 			"skipped_no_github_username", len(r.MembersSkippedNoGHUsername),
 		}
 		if r.HasErrors() {
-			failed++
+			summary.failed++
 			a.logger.WarnContext(ctx, "okta group synced with errors", append(attrs, "errors", r.Errors)...)
 		} else {
 			a.logger.InfoContext(ctx, "okta group synced", attrs...)
 		}
 	}
 	a.logger.InfoContext(ctx, "okta sync completed",
-		"teams", len(result.Reports),
-		"teams_with_errors", failed,
-		"members_added", added,
-		"members_removed", removed)
+		"teams", summary.teams,
+		"teams_with_errors", summary.failed,
+		"members_added", summary.added,
+		"members_removed", summary.removed)
 
-	if a.notifier != nil {
-		if err := a.notifier.NotifyOktaSync(ctx, result.Reports, a.cfg.GitHub.Org); err != nil {
-			a.logger.ErrorContext(ctx, "failed to send okta sync notification", "error", err.Error())
-		}
-	}
+	a.postReport(ctx, report{
+		key:         reportOktaSync,
+		fingerprint: oktaSyncFingerprint(result.Reports),
+		empty:       len(result.Reports) == 0,
+		changed:     summary.added+summary.removed > 0,
+		requested:   requested,
+		send: func(ctx context.Context) error {
+			return a.notifier.NotifyOktaSync(ctx, result.Reports, a.cfg.GitHub.Org)
+		},
+	})
 	if syncErr != nil {
-		return fmt.Errorf("okta sync failed: %w", syncErr)
+		return summary, fmt.Errorf("okta sync failed: %w", syncErr)
 	}
 
 	if a.cfg.Okta.OrphanedUserNotifications {
-		a.reportOrphanedUsers(ctx, syncer, result)
+		a.reportOrphanedUsers(ctx, syncer, result, requested)
 	}
-	return nil
+	return summary, nil
 }
 
 // reportOrphanedUsers reports organization members in none of the synced
 // teams. It is skipped when a team could not be found, since its members
 // would be reported as orphaned. Failures are logged, since the sync itself
 // succeeded.
-func (a *App) reportOrphanedUsers(ctx context.Context, syncer *teamsync.Syncer, result *domain.SyncResult) {
+func (a *App) reportOrphanedUsers(ctx context.Context, syncer *teamsync.Syncer, result *domain.SyncResult, requested bool) {
 	if len(result.Reports) == 0 {
 		return
 	}
@@ -339,51 +363,58 @@ func (a *App) reportOrphanedUsers(ctx context.Context, syncer *teamsync.Syncer, 
 		a.logger.WarnContext(ctx, "skipping orphaned user detection because not every synced team was found")
 		return
 	}
-	report, err := syncer.DetectOrphanedUsers(ctx, result)
+	orphans, err := syncer.DetectOrphanedUsers(ctx, result)
 	if err != nil {
 		a.logger.ErrorContext(ctx, "failed to detect orphaned users", "error", err.Error())
 		return
 	}
-	if len(report.OrphanedUsers) == 0 {
-		return
+	if len(orphans.OrphanedUsers) > 0 {
+		a.logger.InfoContext(ctx, "orphaned users detected",
+			"count", len(orphans.OrphanedUsers),
+			"users", orphans.OrphanedUsers)
 	}
-
-	a.logger.InfoContext(ctx, "orphaned users detected",
-		"count", len(report.OrphanedUsers),
-		"users", report.OrphanedUsers)
-	if a.notifier != nil {
-		if err := a.notifier.NotifyOrphanedUsers(ctx, report); err != nil {
-			a.logger.ErrorContext(ctx, "failed to send orphaned users notification", "error", err.Error())
-		}
-	}
+	a.postReport(ctx, report{
+		key:         reportOrphanedUsers,
+		fingerprint: orphanedUsersFingerprint(orphans.OrphanedUsers),
+		empty:       len(orphans.OrphanedUsers) == 0,
+		requested:   requested,
+		send: func(ctx context.Context) error {
+			return a.notifier.NotifyOrphanedUsers(ctx, orphans)
+		},
+	})
 }
 
 // runSecurityAlerts reports open security alerts older than the configured
-// age across the organization.
-func (a *App) runSecurityAlerts(ctx context.Context) error {
+// age across the organization. requested is true when someone asked for the
+// report, so it is posted even if unchanged.
+func (a *App) runSecurityAlerts(ctx context.Context, requested bool) (*domain.SecurityAlertsReport, error) {
 	if !a.cfg.SecurityAlerts.Enabled {
-		return fmt.Errorf("security alerts: %w", domain.ErrFeatureDisabled)
+		return nil, fmt.Errorf("security alerts: %w", domain.ErrFeatureDisabled)
 	}
 
-	report, err := a.github.ListSecurityAlerts(ctx, a.cfg.SecurityAlerts.MinAgeDays, a.cfg.SecurityAlerts.MinSeverity)
+	alerts, err := a.github.ListSecurityAlerts(ctx, a.cfg.SecurityAlerts.MinAgeDays, a.cfg.SecurityAlerts.MinSeverity)
 	if err != nil {
-		return fmt.Errorf("failed to list security alerts for org '%s': %w", a.cfg.GitHub.Org, err)
+		return nil, fmt.Errorf("failed to list security alerts for org '%s': %w", a.cfg.GitHub.Org, err)
 	}
 
-	for _, e := range report.Errors {
+	for _, e := range alerts.Errors {
 		a.logger.ErrorContext(ctx, "failed to fetch security alerts", "error", e)
 	}
 	a.logger.InfoContext(ctx, "security alerts check completed",
-		"alerts", report.TotalAlerts,
-		"repos", report.RepoCount(),
-		"errors", len(report.Errors))
+		"alerts", alerts.TotalAlerts,
+		"repos", alerts.RepoCount(),
+		"errors", len(alerts.Errors))
 
-	if a.notifier != nil {
-		if err := a.notifier.NotifySecurityAlerts(ctx, report, a.cfg.GitHub.Org); err != nil {
-			a.logger.ErrorContext(ctx, "failed to send security alerts notification", "error", err.Error())
-		}
-	}
-	return nil
+	a.postReport(ctx, report{
+		key:         reportSecurityAlerts,
+		fingerprint: securityAlertsFingerprint(alerts),
+		empty:       !alerts.HasAlerts() && !alerts.HasErrors(),
+		requested:   requested,
+		send: func(ctx context.Context) error {
+			return a.notifier.NotifySecurityAlerts(ctx, alerts, a.cfg.GitHub.Org)
+		},
+	})
+	return alerts, nil
 }
 
 // runSlackTest sends every notification type with sample data, to check

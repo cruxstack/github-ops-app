@@ -32,21 +32,21 @@ func (s *SlackNotifier) NotifyPRBypass(ctx context.Context, result *domain.PRCom
 	if mergedBy == "" {
 		mergedBy = "unknown"
 	}
-	mergedByText := "Merged by " + escape(mergedBy)
+	mergedByText := "Merged by " + Escape(mergedBy)
 	if result.UserHasBypass && result.UserBypassReason != "" {
-		mergedByText += " (" + escape(result.UserBypassReason) + ")"
+		mergedByText += " (" + Escape(result.UserBypassReason) + ")"
 	}
 
 	title := fmt.Sprintf("%s#%d", repoFullName, pr.GetNumber())
 	blocks := []slack.Block{
 		slack.NewHeaderBlock(slack.NewTextBlockObject(slack.PlainTextType, "🚨 Branch Protection Bypassed", false, false)),
-		section(fmt.Sprintf("%s — %s", link(pr.GetHTMLURL(), title), escape(pr.GetTitle()))),
-		section(mergedByText + " into `" + escape(result.BaseBranch) + "`"),
+		section(fmt.Sprintf("%s — %s", link(pr.GetHTMLURL(), title), Escape(pr.GetTitle()))),
+		section(mergedByText + " into `" + Escape(result.BaseBranch) + "`"),
 	}
 
 	violations := make([]string, 0, len(result.Violations))
 	for _, v := range result.Violations {
-		violations = append(violations, "• "+escape(v.Description))
+		violations = append(violations, "• "+Escape(v.Description))
 	}
 	blocks = append(blocks, listSections("*Violations:*", violations)...)
 
@@ -82,13 +82,13 @@ func (s *SlackNotifier) NotifyOktaSync(ctx context.Context, reports []*domain.Sy
 			unchanged = append(unchanged, "• "+team)
 		}
 		for _, err := range report.Errors {
-			errs = append(errs, fmt.Sprintf("• %s: %s", escape(report.Rule), escape(err)))
+			errs = append(errs, fmt.Sprintf("• %s: %s", Escape(report.Rule), Escape(err)))
 		}
 		for _, m := range report.MembersSkippedExternal {
-			skippedExternal = append(skippedExternal, "• "+escape(m))
+			skippedExternal = append(skippedExternal, "• "+Escape(m))
 		}
 		for _, m := range report.MembersSkippedNoGHUsername {
-			skippedNoUsername = append(skippedNoUsername, "• "+escape(m))
+			skippedNoUsername = append(skippedNoUsername, "• "+Escape(m))
 		}
 	}
 
@@ -145,7 +145,7 @@ func (s *SlackNotifier) NotifyOrphanedUsers(ctx context.Context, report *domain.
 	slices.SortFunc(users, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 	lines := make([]string, 0, len(users))
 	for _, user := range users {
-		lines = append(lines, "• `"+escape(user)+"`")
+		lines = append(lines, "• `"+Escape(user)+"`")
 	}
 
 	blocks := []slack.Block{
@@ -174,7 +174,7 @@ func (s *SlackNotifier) NotifySecurityAlerts(ctx context.Context, report *domain
 	blocks := []slack.Block{
 		slack.NewHeaderBlock(slack.NewTextBlockObject(slack.PlainTextType, "Security Alerts Report", false, false)),
 		section(fmt.Sprintf("*%d* open alert(s) across *%d* repository(s) in `%s`",
-			report.TotalAlerts, report.RepoCount(), escape(githubOrg))),
+			report.TotalAlerts, report.RepoCount(), Escape(githubOrg))),
 	}
 
 	repos := sortedReposByAlertCount(report.AlertsByRepo)
@@ -188,12 +188,12 @@ func (s *SlackNotifier) NotifySecurityAlerts(ctx context.Context, report *domain
 
 	errs := make([]string, 0, len(report.Errors))
 	for _, e := range report.Errors {
-		errs = append(errs, "• "+escape(e))
+		errs = append(errs, "• "+Escape(e))
 	}
 	blocks = append(blocks, listSections("*Errors:*", errs)...)
 
 	blocks = append(blocks, slack.NewContextBlock("context", mrkdwn(fmt.Sprintf(
-		"Open alerts older than %d days with severity %s or above", report.MinAgeDays, escape(report.MinSeverity)))))
+		"Open alerts older than %d days with severity %s or above", report.MinAgeDays, Escape(report.MinSeverity)))))
 
 	err := s.post(ctx, s.channelFor(s.channels.SecurityAlerts),
 		fmt.Sprintf("Security alerts: %d open alerts across %d repos in %s", report.TotalAlerts, report.RepoCount(), githubOrg), blocks)

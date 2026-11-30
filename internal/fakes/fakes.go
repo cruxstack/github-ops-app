@@ -147,6 +147,7 @@ type Notifier struct {
 	OktaSyncs      [][]*domain.SyncReport
 	OrphanedUsers  []*domain.OrphanedUsersReport
 	SecurityAlerts []*domain.SecurityAlertsReport
+	Replies        []Reply
 }
 
 var _ domain.Notifier = (*Notifier)(nil)
@@ -181,4 +182,36 @@ func (f *Notifier) NotifySecurityAlerts(_ context.Context, report *domain.Securi
 	defer f.mu.Unlock()
 	f.SecurityAlerts = append(f.SecurityAlerts, report)
 	return f.Err
+}
+
+func (f *Notifier) ReplyToCommand(_ context.Context, responseURL, text string) error {
+	f.record("ReplyToCommand")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Replies = append(f.Replies, Reply{ResponseURL: responseURL, Text: text})
+	return f.Err
+}
+
+// Reply is a slash command reply the fake Notifier was asked to send.
+type Reply struct {
+	ResponseURL string
+	Text        string
+}
+
+// Sent returns how many notifications of every kind were sent, not
+// counting command replies.
+func (f *Notifier) Sent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.PRBypasses) + len(f.OktaSyncs) + len(f.OrphanedUsers) + len(f.SecurityAlerts)
+}
+
+// LastReply returns the text of the last command reply, or "".
+func (f *Notifier) LastReply() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.Replies) == 0 {
+		return ""
+	}
+	return f.Replies[len(f.Replies)-1].Text
 }
