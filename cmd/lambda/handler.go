@@ -14,16 +14,22 @@ import (
 	"unicode/utf8"
 
 	awsevents "github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-lambda-go/lambdacontext"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awslambda "github.com/aws/aws-sdk-go-v2/service/lambda"
+	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
+
+	"github.com/cruxstack/github-ops-app/internal/app"
 )
 
-// scheduler runs scheduled actions.
-type scheduler interface {
-	RunScheduled(ctx context.Context, action string) error
-}
+// jobKey is the key of the job in the event that runs a job started from
+// Slack.
+const jobKey = "github_ops_app_job"
 
 // backend is what the Lambda handler needs from service.Service.
 type backend interface {
-	scheduler
+	RunScheduled(ctx context.Context, action string) error
+	RunJob(ctx context.Context, job app.Job) error
 	Handler() http.Handler
 }
 
@@ -38,6 +44,7 @@ func newHandler(svc backend, logger *slog.Logger) *handler {
 
 // event holds the fields that tell the supported event types apart.
 type event struct {
+	Job            *app.Job `json:"github_ops_app_job"`
 	RequestContext struct {
 		HTTP struct {
 			Method string `json:"method"`
@@ -61,6 +68,10 @@ func (h *handler) invoke(ctx context.Context, raw json.RawMessage) (any, error) 
 	}
 
 	switch {
+	case e.Job != nil:
+		h.runJob(ctx, *e.Job)
+		return nil, nil
+
 	case e.RequestContext.HTTP.Method != "":
 		var req awsevents.APIGatewayV2HTTPRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
@@ -76,7 +87,7 @@ func (h *handler) invoke(ctx context.Context, raw json.RawMessage) (any, error) 
 		return nil, h.runScheduled(ctx, evt)
 
 	default:
-		return nil, errors.New("unsupported lambda event: expected an api gateway http api (2.0) request or an eventbridge event")
+		return nil, errors.New("unsupported lambda event: expected an api gateway http api (2.0) request, an eventbridge event, or a job")
 	}
 }
 
@@ -96,6 +107,53 @@ func (h *handler) runScheduled(ctx context.Context, evt awsevents.CloudWatchEven
 		return fmt.Errorf("scheduled action '%s' failed: %w", detail.Action, err)
 	}
 	return nil
+}
+
+// runJob runs a job started from Slack. A failure is logged, not returned:
+// the job already told who asked, and lambda would retry it.
+func (h *handler) runJob(ctx context.Context, job app.Job) {
+	if err := h.svc.RunJob(ctx, job); err != nil {
+		h.logger.ErrorContext(ctx, "job requested in slack failed",
+			"action", job.Action,
+			"slack_user", job.SlackUser,
+			"error", err.Error())
+	}
+}
+
+// invoker is the part of the Lambda API the dispatcher uses.
+type invoker interface {
+	Invoke(ctx context.Context, in *awslambda.InvokeInput, opts ...func(*awslambda.Options)) (*awslambda.InvokeOutput, error)
+}
+
+// newDispatcher returns an app.Dispatcher that runs each job in an
+// asynchronous invocation of this function, since an invocation ends when
+// it responds to Slack. client returns the Lambda client, which is created
+// on first use.
+func newDispatcher(client func(ctx context.Context) (invoker, error)) app.Dispatcher {
+	return func(ctx context.Context, job app.Job) error {
+		lc, ok := lambdacontext.FromContext(ctx)
+		if !ok || lc.InvokedFunctionArn == "" {
+			return errors.New("failed to dispatch job: not running in a lambda invocation")
+		}
+		c, err := client(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to dispatch job '%s': %w", job.Action, err)
+		}
+		payload, err := json.Marshal(map[string]app.Job{jobKey: job})
+		if err != nil {
+			return fmt.Errorf("failed to encode job '%s': %w", job.Action, err)
+		}
+		_, err = c.Invoke(ctx, &awslambda.InvokeInput{
+			// the invoked arn names the same version or alias
+			FunctionName:   aws.String(lc.InvokedFunctionArn),
+			InvocationType: lambdatypes.InvocationTypeEvent,
+			Payload:        payload,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to invoke %s for job '%s': %w", lc.InvokedFunctionArn, job.Action, err)
+		}
+		return nil
+	}
 }
 
 // serveHTTP passes an API Gateway request through the HTTP handler.

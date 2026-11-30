@@ -1,8 +1,8 @@
 // Package service runs the application for both entry points, the HTTP
 // server and the Lambda function. It loads the configuration through a
 // github-app-setup-go runtime, so the configuration can be loaded lazily,
-// retried, and reloaded after the installer saves new credentials, and it
-// serves the health, installer, and application routes.
+// retried, and reloaded after an installer saves new credentials, and it
+// serves the health, installer, Slack setup, and application routes.
 package service
 
 import (
@@ -26,9 +26,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/joho/godotenv"
 
+	"github.com/cruxstack/github-ops-app/assets"
 	"github.com/cruxstack/github-ops-app/internal/app"
 	"github.com/cruxstack/github-ops-app/internal/config"
 	"github.com/cruxstack/github-ops-app/internal/setup"
+	"github.com/cruxstack/github-ops-app/internal/slackapp"
 )
 
 // JobTimeout bounds a webhook, a scheduled action, or a background job.
@@ -56,6 +58,10 @@ type Options struct {
 	Env config.Env
 	// Store replaces the installer's credential store, for tests.
 	Store configstore.Store
+	// SlackStore and SlackAPI replace the Slack setup's credential store
+	// and Slack API, for tests.
+	SlackStore slackapp.Store
+	SlackAPI   slackapp.API
 	// AppOptions are passed to app.New.
 	AppOptions []app.Option
 	// RetryInterval is the wait between load attempts in ModeLambda.
@@ -97,7 +103,8 @@ func New(boot *config.Bootstrap, opts Options) (*Service, error) {
 		s.jobs = &jobs{logger: opts.Logger}
 		s.appOpts = append(s.appOpts, app.WithBackground(s.jobs))
 
-		if boot.Installer.Enabled && boot.Installer.StorageMode == configstore.StorageModeEnvFile {
+		installing := boot.Installer.Enabled || boot.SlackApp.SetupEnabled
+		if installing && boot.Installer.StorageMode == configstore.StorageModeEnvFile {
 			s.envFile = boot.Installer.StorageDir
 			s.explicit = make(map[string]bool)
 			for _, kv := range os.Environ() {
@@ -130,13 +137,18 @@ func New(boot *config.Bootstrap, opts Options) (*Service, error) {
 	}
 	s.runtime = runtime
 
-	var installerHandler http.Handler
+	var installerHandler, slackSetup http.Handler
 	if boot.Installer.Enabled {
 		if installerHandler, err = s.newInstaller(); err != nil {
 			return nil, err
 		}
 	}
-	s.handler = s.newRouter(installerHandler)
+	if boot.SlackApp.SetupEnabled {
+		if slackSetup, err = s.newSlackSetup(); err != nil {
+			return nil, err
+		}
+	}
+	s.handler = s.newRouter(installerHandler, slackSetup)
 	return s, nil
 }
 
@@ -176,7 +188,13 @@ func (s *Service) load(ctx context.Context) error {
 		"pr_compliance", cfg.PRCompliance.Enabled,
 		"security_alerts", cfg.SecurityAlerts.Enabled,
 		"slack", cfg.Slack.Enabled,
+		"slack_commands", cfg.Slack.CommandsEnabled(),
+		"report_repeat", cfg.Reports.Repeat,
 		"admin_api", cfg.AdminToken != "")
+	if cfg.Slack.Pending {
+		s.logger.WarnContext(ctx, "slack is off until its setup is finished: the token or channel is not set",
+			"setup_url", s.boot.Server.BasePath+slackapp.PathSetup)
+	}
 	return nil
 }
 
@@ -272,6 +290,17 @@ func (s *Service) RunScheduled(ctx context.Context, action string) error {
 	return a.RunScheduled(ctx, action)
 }
 
+// RunJob runs a job started from Slack with a detached, bounded context.
+func (s *Service) RunJob(ctx context.Context, job app.Job) error {
+	a, err := s.EnsureLoaded(ctx)
+	if err != nil {
+		return fmt.Errorf("service not ready: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), JobTimeout)
+	defer cancel()
+	return a.RunJob(ctx, job)
+}
+
 func (s *Service) newInstaller() (http.Handler, error) {
 	cfg := installer.Config{
 		Store:          s.runtime.Store(),
@@ -292,13 +321,72 @@ func (s *Service) newInstaller() (http.Handler, error) {
 	return h, nil
 }
 
+// newSlackSetup creates the Slack setup, which saves credentials where the
+// GitHub App installer does and reloads the configuration once the app is
+// installed.
+func (s *Service) newSlackSetup() (http.Handler, error) {
+	store := s.opts.SlackStore
+	if store == nil {
+		if s.boot.Installer.StorageMode == configstore.StorageModeAWSSSM {
+			ssmStore, err := slackapp.NewSSMStore(context.Background(), s.boot.Installer.SSMParameterPrefix, s.boot.Installer.SSMKMSKeyID, nil)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create slack setup credential store: %w", err)
+			}
+			store = ssmStore
+		} else {
+			store = slackapp.NewEnvFileStore(s.boot.Installer.StorageDir)
+		}
+	}
+	api := s.opts.SlackAPI
+	if api == nil {
+		api = slackapp.NewSlackAPI(nil, "")
+	}
+	h, err := slackapp.New(slackapp.Options{
+		Name:      s.boot.SlackApp.Name,
+		Command:   s.boot.SlackApp.Command,
+		PublicURL: s.boot.Server.PublicURL,
+		BasePath:  s.boot.Server.BasePath,
+		Store:     store,
+		API:       api,
+		Icon:      assets.SlackIcon,
+		Logger:    s.logger,
+		OnInstalled: func(ctx context.Context) {
+			if err := s.runtime.Reload(ctx); err != nil {
+				s.logger.WarnContext(ctx, "failed to reload the configuration after the slack app was installed", "error", err.Error())
+			}
+		},
+		Channels: s.slackChannels,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create slack setup: %w", err)
+	}
+	return h, nil
+}
+
+// slackChannels returns the channels the loaded application posts in.
+func (s *Service) slackChannels() []string {
+	a := s.current.Load()
+	if a == nil {
+		return nil
+	}
+	sc := a.Config().Slack
+	var channels []string
+	for _, ch := range []string{sc.Channel, sc.ChannelPRBypass, sc.ChannelOktaSync, sc.ChannelOrphanedUsers, sc.ChannelSecurityAlerts} {
+		if ch != "" && !slices.Contains(channels, ch) {
+			channels = append(channels, ch)
+		}
+	}
+	return channels
+}
+
 // newRouter serves, under the base path:
 //
 //	GET /healthz                       liveness, always 200
 //	GET /readyz                        200 once the configuration is loaded
 //	GET /setup, /callback, ...         the installer, when enabled
+//	GET /slack/setup, /slack/oauth/... the slack setup, when enabled
 //	everything else                    the application, once loaded
-func (s *Service) newRouter(installerHandler http.Handler) http.Handler {
+func (s *Service) newRouter(installerHandler, slackSetup http.Handler) http.Handler {
 	base := s.boot.Server.BasePath
 	r := chi.NewRouter()
 	r.Use(s.recoverer, s.detach)
@@ -320,6 +408,13 @@ func (s *Service) newRouter(installerHandler http.Handler) http.Handler {
 		r.Get(base+"/setup/", h.ServeHTTP)
 		r.Post(base+"/setup/disable", h.ServeHTTP)
 		r.Get(base+"/callback", h.ServeHTTP)
+	}
+	if slackSetup != nil {
+		h := http.StripPrefix(base, slackSetup)
+		r.Get(base+slackapp.PathSetup, h.ServeHTTP)
+		r.Post(base+slackapp.PathSetup, h.ServeHTTP)
+		r.Get(base+slackapp.PathOAuthInstall, h.ServeHTTP)
+		r.Get(base+slackapp.PathOAuthCallback, h.ServeHTTP)
 	}
 
 	r.NotFound(s.serveApp)

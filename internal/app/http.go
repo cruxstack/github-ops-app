@@ -22,6 +22,7 @@ const maxWebhookBytes = 25 << 20
 // newRouter builds the application's routes under the base path:
 //
 //	POST /webhooks             GitHub webhooks, verified by signature
+//	POST /slack/commands       the Slack slash command, verified by signature
 //	GET  /server/status        status and enabled features (admin)
 //	GET  /server/config        configuration, secrets redacted (admin)
 //	POST /scheduled/{action}   run a scheduled action (admin)
@@ -40,6 +41,7 @@ func (a *App) newRouter() http.Handler {
 	}
 	r.Route(mount, func(r chi.Router) {
 		r.Post("/webhooks", a.handleWebhook)
+		r.Post("/slack/commands", a.handleSlackCommand)
 
 		r.Group(func(r chi.Router) {
 			r.Use(a.requireAdmin)

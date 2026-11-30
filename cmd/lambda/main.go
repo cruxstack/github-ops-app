@@ -1,15 +1,21 @@
 // Command lambda runs github-ops-app as an AWS Lambda function. It handles
 // API Gateway HTTP API (payload format 2.0) requests, which carry GitHub
-// webhooks and admin requests, and EventBridge events, which run scheduled
-// actions.
+// webhooks, Slack commands, and admin requests; EventBridge events, which
+// run scheduled actions; and its own asynchronous invocations, which run
+// jobs started from Slack.
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"sync"
 
 	"github.com/aws/aws-lambda-go/lambda"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	awslambda "github.com/aws/aws-sdk-go-v2/service/lambda"
 
+	"github.com/cruxstack/github-ops-app/internal/app"
 	"github.com/cruxstack/github-ops-app/internal/config"
 	"github.com/cruxstack/github-ops-app/internal/service"
 )
@@ -31,7 +37,22 @@ func main() {
 
 	// the application configuration loads on the first invocation, and is
 	// retried on later ones until it succeeds
-	svc, err := service.New(boot, service.Options{Mode: service.ModeLambda, Logger: logger})
+	var newClient sync.Once
+	var client invoker
+	var clientErr error
+	dispatcher := newDispatcher(func(ctx context.Context) (invoker, error) {
+		newClient.Do(func() {
+			cfg, err := awsconfig.LoadDefaultConfig(ctx)
+			client, clientErr = awslambda.NewFromConfig(cfg), err
+		})
+		return client, clientErr
+	})
+
+	svc, err := service.New(boot, service.Options{
+		Mode:       service.ModeLambda,
+		Logger:     logger,
+		AppOptions: []app.Option{app.WithDispatcher(dispatcher)},
+	})
 	if err != nil {
 		logger.Error("failed to create service", "version", version, "error", err.Error())
 		os.Exit(1)

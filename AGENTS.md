@@ -3,14 +3,14 @@
 ## Architecture Overview
 - **Deployment**: HTTP server (container, K8s, VM) or AWS Lambda; both serve the same router
 - **GitHub**: GitHub App (JWT + installation tokens); created by hand or with the github-app-setup-go installer
-- **Features**: Okta group sync, PR compliance monitoring, stale security alert reports, Slack notifications (all optional)
+- **Features**: Okta group sync, PR compliance monitoring, stale security alert reports, Slack notifications, a Slack slash command and setup page (all optional)
 - **Entry points**:
   - `cmd/server/main.go` - HTTP server with graceful shutdown
-  - `cmd/lambda/` - Lambda adapter: API Gateway HTTP API (2.0) requests and EventBridge scheduled events
+  - `cmd/lambda/` - Lambda adapter: API Gateway HTTP API (2.0) requests, EventBridge scheduled events, and its own async invocations for jobs started from Slack
   - `cmd/sample/main.go` - **DO NOT RUN** (requires live credentials)
 - **Packages**:
-  - `internal/service/` - composition root shared by both entry points: github-app-setup-go runtime (load, retry, reload), health and installer routes, swaps the app on reload
-  - `internal/app/` - the application: builds clients from config, router (`/webhooks`, admin, `/scheduled/{action}`), feature handlers
+  - `internal/service/` - composition root shared by both entry points: github-app-setup-go runtime (load, retry, reload), health, installer, and Slack setup routes, swaps the app on reload
+  - `internal/app/` - the application: builds clients from config, router (`/webhooks`, `/slack/commands`, admin, `/scheduled/{action}`), feature handlers, report posting (every run, or on change and daily)
   - `internal/config/` - reads and validates all configuration; resolves SSM parameter ARNs
   - `internal/domain/` - shared types, interfaces, and error kinds; imports no internal package
   - `internal/github/client/` - GitHub API client: auth, PR compliance, teams, security alerts
@@ -19,6 +19,8 @@
   - `internal/teamsync/` - Okta group to GitHub team sync and orphaned user detection
   - `internal/notifiers/` - Slack messages
   - `internal/setup/` - GitHub App manifest and installer credential store
+  - `internal/slackapp/` - Slack app manifest and `/slack/setup` (create from manifest, OAuth install, saves credentials where the installer does)
+  - `internal/state/` - small records that outlive a run (what each report last posted): memory, file, or SSM
   - `internal/fakes/` - in-memory domain fakes for tests
 - **Tests**: unit tests beside each package; `e2e/` runs `fixtures/scenarios.json` against the real service with mock GitHub, Okta, and Slack servers
 
@@ -88,7 +90,9 @@ live credentials and make real API calls to GitHub/Okta/Slack.
 - Webhooks are always signature-checked; there is no unsigned mode
 - Admin endpoints require `APP_ADMIN_TOKEN` (constant-time compare) and are disabled without it
 - Only events from `APP_GITHUB_ORG` are acted on
-- Escape GitHub and Okta text in Slack mrkdwn with `escape`/`link` in `internal/notifiers`
+- Escape GitHub and Okta text in Slack mrkdwn with `Escape`/`link` in `internal/notifiers`
+- Slash commands are signature-checked (`APP_SLACK_SIGNING_SECRET`); only users in `APP_SLACK_COMMAND_ALLOWED_USERS` may run actions, and replies never include error details
+- The Slack setup never replaces an installed app's credentials or moves it to another workspace
 - Validate GitHub logins (`domain.IsValidGitHubLogin`) before putting them in API paths
 - Auth headers are only sent to the configured GitHub API host
 

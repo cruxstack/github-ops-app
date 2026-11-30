@@ -59,4 +59,19 @@ type Notifier interface {
 	// NotifySecurityAlerts sends a notification about stale security
 	// alerts across the organization.
 	NotifySecurityAlerts(ctx context.Context, report *SecurityAlertsReport, githubOrg string) error
+
+	// ReplyToCommand answers a Slack slash command through the response
+	// URL Slack sent with it. Only the user who ran the command sees the
+	// reply.
+	ReplyToCommand(ctx context.Context, responseURL, text string) error
+}
+
+// StateStore keeps small records that must outlive a run, such as what each
+// report last posted and when. Implemented by internal/state.
+type StateStore interface {
+	// Get returns the record stored under key, or nil if there is none.
+	Get(ctx context.Context, key string) ([]byte, error)
+
+	// Put stores a record under key, replacing any record already there.
+	Put(ctx context.Context, key string, value []byte) error
 }

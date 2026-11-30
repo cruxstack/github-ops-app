@@ -1,20 +1,37 @@
 {
+    "_metadata": {
+        "major_version": 2,
+        "minor_version": 1
+    },
     "display_information": {
-        "name": "GitHub Ops Bot",
-        "description": "GitHub automation bot with user sync and compliance monitoring",
+        "name": "GitHub Ops",
+        "description": "Okta team sync, PR compliance, and security alert reports for GitHub.",
         "background_color": "#10203B"
     },
     "features": {
         "bot_user": {
-            "display_name": "GitHub Ops Bot",
+            "display_name": "GitHub Ops",
             "always_online": false
-        }
+        },
+        "slash_commands": [
+            {
+                "command": "/github-ops",
+                "url": "https://github-ops.example.com/slack/commands",
+                "description": "Resync Okta groups or post the security alerts report now",
+                "usage_hint": "sync | security-alerts | help",
+                "should_escape": false
+            }
+        ]
     },
     "oauth_config": {
+        "redirect_urls": [
+            "https://github-ops.example.com/slack/oauth/callback"
+        ],
         "scopes": {
             "bot": [
                 "chat:write",
-                "chat:write.public"
+                "chat:write.public",
+                "commands"
             ]
         }
     },

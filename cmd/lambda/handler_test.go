@@ -10,11 +10,19 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-lambda-go/lambdacontext"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awslambda "github.com/aws/aws-sdk-go-v2/service/lambda"
+	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
+
+	"github.com/cruxstack/github-ops-app/internal/app"
 )
 
 type fakeService struct {
 	handler   http.HandlerFunc
 	actions   []string
+	jobs      []app.Job
 	actionErr error
 }
 
@@ -22,6 +30,11 @@ func (f *fakeService) Handler() http.Handler { return f.handler }
 
 func (f *fakeService) RunScheduled(_ context.Context, action string) error {
 	f.actions = append(f.actions, action)
+	return f.actionErr
+}
+
+func (f *fakeService) RunJob(_ context.Context, job app.Job) error {
+	f.jobs = append(f.jobs, job)
 	return f.actionErr
 }
 
@@ -128,5 +141,58 @@ func TestInvoke_Unsupported(t *testing.T) {
 	}
 	if _, err := invoke(t, &fakeService{}, `not json`); err == nil {
 		t.Error("invalid json returned no error")
+	}
+}
+
+func TestInvoke_Job(t *testing.T) {
+	svc := &fakeService{actionErr: errors.New("sync failed")}
+	event := `{"github_ops_app_job":{"action":"okta-sync","slack_user":"U1","response_url":"https://hooks.slack.com/x"}}`
+	// a failed job isn't returned, so lambda doesn't retry it
+	if _, err := invoke(t, svc, event); err != nil {
+		t.Fatal(err)
+	}
+	want := app.Job{Action: "okta-sync", SlackUser: "U1", ResponseURL: "https://hooks.slack.com/x"}
+	if len(svc.jobs) != 1 || svc.jobs[0] != want {
+		t.Errorf("jobs = %+v", svc.jobs)
+	}
+}
+
+type fakeInvoker struct {
+	in  *awslambda.InvokeInput
+	err error
+}
+
+func (f *fakeInvoker) Invoke(_ context.Context, in *awslambda.InvokeInput, _ ...func(*awslambda.Options)) (*awslambda.InvokeOutput, error) {
+	f.in = in
+	return &awslambda.InvokeOutput{}, f.err
+}
+
+func TestDispatcher(t *testing.T) {
+	inv := &fakeInvoker{}
+	dispatch := newDispatcher(func(context.Context) (invoker, error) { return inv, nil })
+	job := app.Job{Action: "okta-sync", SlackUser: "U1"}
+
+	if err := dispatch(context.Background(), job); err == nil {
+		t.Error("dispatched outside a lambda invocation")
+	}
+
+	arn := "arn:aws:lambda:us-east-1:123456789012:function:ops:live"
+	ctx := lambdacontext.NewContext(context.Background(), &lambdacontext.LambdaContext{InvokedFunctionArn: arn})
+	if err := dispatch(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if aws.ToString(inv.in.FunctionName) != arn || inv.in.InvocationType != lambdatypes.InvocationTypeEvent {
+		t.Errorf("invoke input = %+v", inv.in)
+	}
+
+	// the payload is an event the handler runs as a job
+	svc := &fakeService{}
+	if _, err := invoke(t, svc, string(inv.in.Payload)); err != nil || len(svc.jobs) != 1 || svc.jobs[0] != job {
+		t.Errorf("payload %s ran jobs %+v, err %v", inv.in.Payload, svc.jobs, err)
+	}
+
+	inv.err = errors.New("AccessDenied")
+	if err := dispatch(ctx, job); err == nil {
+		t.Error("failed invoke returned no error")
 	}
 }
