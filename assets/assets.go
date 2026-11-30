@@ -3,7 +3,8 @@ package assets
 
 import _ "embed"
 
-// SlackIcon is the Slack app's icon, a 1024x1024 PNG.
+// Icon is the icon of both the Slack app and the GitHub App: a 1024x1024
+// PNG, under the 1 MB GitHub takes, rendered from icon.svg.
 //
-//go:embed slack/icon.png
-var SlackIcon []byte
+//go:embed icon.png
+var Icon []byte
