@@ -309,6 +309,7 @@ func (s *Service) newInstaller() (http.Handler, error) {
 		GitHubURL:      s.boot.Installer.GitHubURL,
 		GitHubOrg:      s.boot.Installer.GitHubOrg,
 		OnReloadNeeded: s.runtime.ReloadCallback(),
+		Icon:           assets.Icon,
 	}
 	if public := s.boot.Server.PublicURL; public != "" {
 		cfg.RedirectURL = public
@@ -348,7 +349,7 @@ func (s *Service) newSlackSetup() (http.Handler, error) {
 		BasePath:  s.boot.Server.BasePath,
 		Store:     store,
 		API:       api,
-		Icon:      assets.SlackIcon,
+		Icon:      assets.Icon,
 		Logger:    s.logger,
 		OnInstalled: func(ctx context.Context) {
 			if err := s.runtime.Reload(ctx); err != nil {

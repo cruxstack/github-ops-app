@@ -190,6 +190,7 @@ func TestInstaller_SetupSaveReloadAndRestart(t *testing.T) {
 		`"vulnerability_alerts":"read"`,
 		`"administration":"read"`,
 		`/organizations/acme/settings/apps/new`,
+		`data:image/png;base64,`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("setup page lacks %s", want)

@@ -76,6 +76,9 @@ restart, such as after the redeploy.
    Leave out `features.slash_commands`, the `commands` scope, and
    `redirect_urls` if you don't want the slash command.
 3. Click **Create**.
+4. Under **Basic Information**, in **Display Information**, add
+   [`assets/icon.png`](../assets/icon.png) as the app icon, the icon the
+   GitHub App uses too.
 
 To add the slash command to an app you already have, add to its manifest, under
 **App Manifest**, the `slash_commands` entry and the `commands` scope from
