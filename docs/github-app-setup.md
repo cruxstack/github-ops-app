@@ -117,16 +117,16 @@ features you use, if you prefer.
 
 ### Repository Permissions
 
-| Permission             | Access | Used for                                       |
-| ---------------------- | ------ | ---------------------------------------------- |
-| Administration         | Read   | PR compliance: branch protection rules         |
-| Checks                 | Read   | PR compliance: check runs on the merged commit |
-| Commit statuses        | Read   | PR compliance: statuses on the merged commit   |
-| Metadata               | Read   | PR compliance: rulesets and merger's role      |
-| Pull requests          | Read   | PR compliance: PRs and their reviews           |
-| Code scanning alerts   | Read   | Security alerts                                |
-| Dependabot alerts      | Read   | Security alerts                                |
-| Secret scanning alerts | Read   | Security alerts                                |
+| Permission             | Access | Used for                                                                   |
+| ---------------------- | ------ | -------------------------------------------------------------------------- |
+| Administration         | Read   | PR compliance: branch protection rules                                     |
+| Checks                 | Read   | PR compliance: check runs on the merged commit                             |
+| Commit statuses        | Read   | PR compliance: statuses on the merged commit                               |
+| Metadata               | Read   | PR compliance: rulesets and merger's role; security alerts: archived repos |
+| Pull requests          | Read   | PR compliance: PRs and their reviews                                       |
+| Code scanning alerts   | Read   | Security alerts                                                            |
+| Dependabot alerts      | Read   | Security alerts                                                            |
+| Secret scanning alerts | Read   | Security alerts                                                            |
 
 ### Organization Permissions
 

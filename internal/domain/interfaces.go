@@ -26,10 +26,10 @@ type GitHubClient interface {
 	// GetAppSlug returns the GitHub App's slug.
 	GetAppSlug(ctx context.Context) (string, error)
 
-	// ListSecurityAlerts fetches open security alerts across the org that
-	// are older than minAgeDays and at or above minSeverity. It covers
-	// dependabot, code scanning, and secret scanning alerts.
-	ListSecurityAlerts(ctx context.Context, minAgeDays int, minSeverity string) (*SecurityAlertsReport, error)
+	// ListSecurityAlerts fetches the open security alerts across the org
+	// that match query. It covers dependabot, code scanning, and secret
+	// scanning alerts.
+	ListSecurityAlerts(ctx context.Context, query SecurityAlertsQuery) (*SecurityAlertsReport, error)
 }
 
 // OktaClient defines the Okta API operations the application uses.

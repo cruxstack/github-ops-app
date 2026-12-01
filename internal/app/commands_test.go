@@ -202,7 +202,7 @@ func TestRunJob_SecurityAlerts(t *testing.T) {
 		t.Errorf("reply = %q", h.notifier.LastReply())
 	}
 
-	h.github.ListSecurityAlertsFn = func(context.Context, int, string) (*domain.SecurityAlertsReport, error) {
+	h.github.ListSecurityAlertsFn = func(context.Context, domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
 		return nil, errors.New("github down")
 	}
 	if err := h.app.RunJob(ctx, Job{Action: ActionSecurityAlerts, ResponseURL: responseURL}); err == nil {

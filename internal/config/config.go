@@ -195,6 +195,9 @@ type SecurityAlerts struct {
 	Enabled     bool
 	MinAgeDays  int
 	MinSeverity string
+	// IncludeArchivedRepos reports alerts in archived repositories, which
+	// are left out by default.
+	IncludeArchivedRepos bool
 }
 
 // Slack configures notifications and the slash command.
@@ -677,9 +680,10 @@ func (r *reader) okta() Okta {
 
 func (r *reader) securityAlerts() SecurityAlerts {
 	s := SecurityAlerts{
-		Enabled:     r.bool("APP_SECURITY_ALERTS_ENABLED", false),
-		MinAgeDays:  DefaultSecurityAlertsMinAgeDays,
-		MinSeverity: DefaultSecurityAlertsMinSeverity,
+		Enabled:              r.bool("APP_SECURITY_ALERTS_ENABLED", false),
+		MinAgeDays:           DefaultSecurityAlertsMinAgeDays,
+		MinSeverity:          DefaultSecurityAlertsMinSeverity,
+		IncludeArchivedRepos: r.bool("APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS", false),
 	}
 	if v := r.str("APP_SECURITY_ALERTS_MIN_AGE_DAYS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -871,9 +875,10 @@ type RedactedConfig struct {
 	OktaSyncSafetyThreshold       float64           `json:"okta_sync_safety_threshold"`
 	OktaOrphanedUserNotifications bool              `json:"okta_orphaned_user_notifications"`
 
-	SecurityAlertsEnabled     bool   `json:"security_alerts_enabled"`
-	SecurityAlertsMinAgeDays  int    `json:"security_alerts_min_age_days"`
-	SecurityAlertsMinSeverity string `json:"security_alerts_min_severity"`
+	SecurityAlertsEnabled              bool   `json:"security_alerts_enabled"`
+	SecurityAlertsMinAgeDays           int    `json:"security_alerts_min_age_days"`
+	SecurityAlertsMinSeverity          string `json:"security_alerts_min_severity"`
+	SecurityAlertsIncludeArchivedRepos bool   `json:"security_alerts_include_archived_repos"`
 
 	SlackEnabled               bool     `json:"slack_enabled"`
 	SlackPending               bool     `json:"slack_pending"`
@@ -935,9 +940,10 @@ func (c *Config) Redacted() RedactedConfig {
 		OktaSyncSafetyThreshold:       c.Okta.SyncSafetyThreshold,
 		OktaOrphanedUserNotifications: c.Okta.OrphanedUserNotifications,
 
-		SecurityAlertsEnabled:     c.SecurityAlerts.Enabled,
-		SecurityAlertsMinAgeDays:  c.SecurityAlerts.MinAgeDays,
-		SecurityAlertsMinSeverity: c.SecurityAlerts.MinSeverity,
+		SecurityAlertsEnabled:              c.SecurityAlerts.Enabled,
+		SecurityAlertsMinAgeDays:           c.SecurityAlerts.MinAgeDays,
+		SecurityAlertsMinSeverity:          c.SecurityAlerts.MinSeverity,
+		SecurityAlertsIncludeArchivedRepos: c.SecurityAlerts.IncludeArchivedRepos,
 
 		SlackEnabled:               c.Slack.Enabled,
 		SlackPending:               c.Slack.Pending,

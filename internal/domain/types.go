@@ -286,13 +286,26 @@ type SecurityAlert struct {
 	AgeDays   int
 }
 
+// SecurityAlertsQuery selects the alerts in a security alerts report.
+type SecurityAlertsQuery struct {
+	// MinAgeDays is the age in days an alert must be older than.
+	MinAgeDays int
+	// MinSeverity is the lowest severity reported.
+	MinSeverity string
+	// IncludeArchivedRepos reports alerts in archived repositories too.
+	IncludeArchivedRepos bool
+}
+
 // SecurityAlertsReport contains stale security alerts grouped by repo.
 type SecurityAlertsReport struct {
 	MinAgeDays   int
 	MinSeverity  string
 	TotalAlerts  int
 	AlertsByRepo map[string][]SecurityAlert
-	Errors       []string
+	// ArchivedAlerts counts the alerts left out because their repository
+	// is archived.
+	ArchivedAlerts int
+	Errors         []string
 }
 
 // HasAlerts returns true if any stale alerts were found.

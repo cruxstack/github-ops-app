@@ -73,9 +73,10 @@ func sampleOrphanedUsersReport() *domain.OrphanedUsersReport {
 func sampleSecurityAlertsReport() *domain.SecurityAlertsReport {
 	now := time.Now()
 	return &domain.SecurityAlertsReport{
-		MinAgeDays:  30,
-		MinSeverity: "high",
-		TotalAlerts: 5,
+		MinAgeDays:     30,
+		MinSeverity:    "high",
+		TotalAlerts:    5,
+		ArchivedAlerts: 2,
 		AlertsByRepo: map[string][]domain.SecurityAlert{
 			"acme-corp/api-service": {
 				{

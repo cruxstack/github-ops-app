@@ -192,8 +192,11 @@ func (s *SlackNotifier) NotifySecurityAlerts(ctx context.Context, report *domain
 	}
 	blocks = append(blocks, listSections("*Errors:*", errs)...)
 
-	blocks = append(blocks, slack.NewContextBlock("context", mrkdwn(fmt.Sprintf(
-		"Open alerts older than %d days with severity %s or above", report.MinAgeDays, Escape(report.MinSeverity)))))
+	footer := fmt.Sprintf("Open alerts older than %d days with severity %s or above", report.MinAgeDays, Escape(report.MinSeverity))
+	if report.ArchivedAlerts > 0 {
+		footer += fmt.Sprintf("; %d more in archived repositories not shown", report.ArchivedAlerts)
+	}
+	blocks = append(blocks, slack.NewContextBlock("context", mrkdwn(footer)))
 
 	err := s.post(ctx, s.channelFor(s.channels.SecurityAlerts),
 		fmt.Sprintf("Security alerts: %d open alerts across %d repos in %s", report.TotalAlerts, report.RepoCount(), githubOrg), blocks)

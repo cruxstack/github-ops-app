@@ -209,7 +209,8 @@ func TestNotifySecurityAlerts(t *testing.T) {
 			"acme/api": {{Severity: "high"}},
 			"acme/web": {{Severity: "high"}, {Severity: "critical", CreatedAt: time.Now()}},
 		},
-		Errors: []string{"failed to fetch secret scanning alerts"},
+		ArchivedAlerts: 2,
+		Errors:         []string{"failed to fetch secret scanning alerts"},
 	}
 	if err := n.NotifySecurityAlerts(context.Background(), report, "acme"); err != nil {
 		t.Fatal(err)
@@ -220,7 +221,7 @@ func TestNotifySecurityAlerts(t *testing.T) {
 	if web < 0 || api < 0 || web > api {
 		t.Errorf("repos not listed by alert count: %s", text)
 	}
-	for _, want := range []string{"https://ghe.example.com/acme/web/security", "2 alert(s), critical severity", "secret scanning"} {
+	for _, want := range []string{"https://ghe.example.com/acme/web/security", "2 alert(s), critical severity", "secret scanning", "2 more in archived repositories not shown"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("message lacks %q: %s", want, text)
 		}
@@ -235,6 +236,9 @@ func TestNotifySecurityAlerts_ErrorsOnly(t *testing.T) {
 	}
 	if len(msgs()) != 1 || !strings.Contains(msgs()[0].allText(), "forbidden") {
 		t.Error("report with only errors was not posted")
+	}
+	if strings.Contains(msgs()[0].allText(), "archived") {
+		t.Error("message mentions archived repositories although none were left out")
 	}
 }
 

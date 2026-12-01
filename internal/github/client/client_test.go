@@ -498,9 +498,10 @@ func TestListSecurityAlerts_PaginatesAndFilters(t *testing.T) {
 		})
 	})
 	f.json("GET /orgs/acme/secret-scanning/alerts", http.StatusForbidden, map[string]any{"message": "Advanced Security is not enabled"})
+	f.json("GET /orgs/acme/repos", http.StatusOK, []map[string]any{{"full_name": "acme/web"}})
 	c := f.client(t, 1)
 
-	report, err := c.ListSecurityAlerts(context.Background(), 30, domain.SeverityHigh)
+	report, err := c.ListSecurityAlerts(context.Background(), domain.SecurityAlertsQuery{MinAgeDays: 30, MinSeverity: domain.SeverityHigh})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,11 +524,115 @@ func TestListSecurityAlerts_SkipsSecretScanningBelowSeverity(t *testing.T) {
 	f.json("GET /orgs/acme/code-scanning/alerts", http.StatusOK, []any{})
 	c := f.client(t, 1)
 
-	if _, err := c.ListSecurityAlerts(context.Background(), 30, domain.SeverityCritical); err != nil {
+	if _, err := c.ListSecurityAlerts(context.Background(), domain.SecurityAlertsQuery{MinAgeDays: 30, MinSeverity: domain.SeverityCritical}); err != nil {
 		t.Fatal(err)
 	}
 	if f.called("GET /orgs/acme/secret-scanning/alerts") != 0 {
 		t.Error("secret scanning alerts fetched although their severity is below critical")
+	}
+}
+
+func TestListSecurityAlerts_ArchivedRepos(t *testing.T) {
+	old := time.Now().AddDate(0, 0, -90).UTC().Format(time.RFC3339)
+	alert := func(n int, repo string) map[string]any {
+		return map[string]any{"number": n, "created_at": old, "repository": map[string]any{"full_name": repo}, "security_advisory": map[string]any{"severity": "critical"}}
+	}
+
+	tests := []struct {
+		name         string
+		alerts       []map[string]any
+		include      bool
+		reposStatus  int
+		wantNumbers  string
+		wantArchived int
+		wantRepoList int
+		wantErr      string
+	}{
+		{
+			name:         "archived repos are left out",
+			alerts:       []map[string]any{alert(1, "acme/web"), alert(2, "acme/old"), alert(3, "acme/Legacy")},
+			reposStatus:  http.StatusOK,
+			wantNumbers:  "[1]",
+			wantArchived: 2,
+			wantRepoList: 2,
+		},
+		{
+			name:        "included when asked",
+			alerts:      []map[string]any{alert(1, "acme/web"), alert(2, "acme/old")},
+			include:     true,
+			reposStatus: http.StatusOK,
+			wantNumbers: "[1 2]",
+		},
+		{
+			name:         "every alert is kept when the repos can't be listed",
+			alerts:       []map[string]any{alert(1, "acme/web"), alert(2, "acme/old")},
+			reposStatus:  http.StatusInternalServerError,
+			wantNumbers:  "[1 2]",
+			wantRepoList: 1,
+			wantErr:      "to leave out archived ones",
+		},
+		{
+			name:        "no lookup without alerts",
+			reposStatus: http.StatusOK,
+			wantNumbers: "[]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeGitHub(t)
+			f.json("GET /orgs/acme/dependabot/alerts", http.StatusOK, append([]map[string]any{}, tt.alerts...))
+			f.json("GET /orgs/acme/code-scanning/alerts", http.StatusOK, []any{})
+			f.json("GET /orgs/acme/secret-scanning/alerts", http.StatusOK, []any{})
+			// two pages, with the archived repos on the second
+			f.handle("GET /orgs/acme/repos", func(w http.ResponseWriter, r *http.Request) {
+				if tt.reposStatus != http.StatusOK {
+					writeJSON(w, tt.reposStatus, map[string]any{"message": "boom"})
+					return
+				}
+				if r.URL.Query().Get("page") == "" {
+					nextLink(w, r, "page=2&per_page=100")
+					writeJSON(w, http.StatusOK, []map[string]any{{"full_name": "acme/web", "archived": false}})
+					return
+				}
+				writeJSON(w, http.StatusOK, []map[string]any{
+					{"full_name": "acme/old", "archived": true},
+					{"full_name": "acme/legacy", "archived": true},
+				})
+			})
+			c := f.client(t, 1)
+
+			report, err := c.ListSecurityAlerts(context.Background(), domain.SecurityAlertsQuery{
+				MinAgeDays:           30,
+				MinSeverity:          domain.SeverityHigh,
+				IncludeArchivedRepos: tt.include,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			numbers := []int{}
+			for _, repo := range []string{"acme/web", "acme/old", "acme/Legacy"} {
+				for _, a := range report.AlertsByRepo[repo] {
+					numbers = append(numbers, a.Number)
+				}
+			}
+			if fmt.Sprint(numbers) != tt.wantNumbers || report.TotalAlerts != len(numbers) {
+				t.Errorf("alerts = %v (total %d), want %s", numbers, report.TotalAlerts, tt.wantNumbers)
+			}
+			if report.ArchivedAlerts != tt.wantArchived {
+				t.Errorf("archived alerts = %d, want %d", report.ArchivedAlerts, tt.wantArchived)
+			}
+			if got := f.called("GET /orgs/acme/repos"); got != tt.wantRepoList {
+				t.Errorf("repo list requests = %d, want %d", got, tt.wantRepoList)
+			}
+			if tt.wantErr == "" && len(report.Errors) != 0 {
+				t.Errorf("errors = %v, want none", report.Errors)
+			}
+			if tt.wantErr != "" && (len(report.Errors) != 1 || !strings.Contains(report.Errors[0], tt.wantErr)) {
+				t.Errorf("errors = %v, want %q", report.Errors, tt.wantErr)
+			}
+		})
 	}
 }
 
