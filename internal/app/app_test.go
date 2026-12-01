@@ -341,9 +341,10 @@ func TestOktaSync_CoalescesConcurrentRequests(t *testing.T) {
 
 func TestSecurityAlerts(t *testing.T) {
 	h := newHarness(t, testConfig(), true)
-	h.github.ListSecurityAlertsFn = func(_ context.Context, days int, sev string) (*domain.SecurityAlertsReport, error) {
-		if days != 30 || sev != "high" {
-			t.Errorf("ListSecurityAlerts(%d, %q)", days, sev)
+	h.github.ListSecurityAlertsFn = func(_ context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
+		want := domain.SecurityAlertsQuery{MinAgeDays: 30, MinSeverity: "high"}
+		if query != want {
+			t.Errorf("ListSecurityAlerts(%+v), want %+v", query, want)
 		}
 		return &domain.SecurityAlertsReport{TotalAlerts: 1, AlertsByRepo: map[string][]domain.SecurityAlert{"acme/web": {{CreatedAt: time.Now()}}}}, nil
 	}
@@ -355,6 +356,19 @@ func TestSecurityAlerts(t *testing.T) {
 	}
 
 	cfg := testConfig()
+	cfg.SecurityAlerts.IncludeArchivedRepos = true
+	h = newHarness(t, cfg, true)
+	h.github.ListSecurityAlertsFn = func(_ context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
+		if !query.IncludeArchivedRepos {
+			t.Error("archived repos not included although configured")
+		}
+		return &domain.SecurityAlertsReport{AlertsByRepo: map[string][]domain.SecurityAlert{}}, nil
+	}
+	if err := h.app.RunScheduled(context.Background(), ActionSecurityAlerts); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg = testConfig()
 	cfg.SecurityAlerts.Enabled = false
 	h = newHarness(t, cfg, true)
 	if err := h.app.RunScheduled(context.Background(), ActionSecurityAlerts); !errors.Is(err, domain.ErrFeatureDisabled) {

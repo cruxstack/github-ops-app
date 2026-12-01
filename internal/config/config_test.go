@@ -68,7 +68,7 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.Okta.Enabled || cfg.Slack.Enabled || cfg.SecurityAlerts.Enabled || cfg.Installer.Enabled {
 		t.Error("optional feature enabled by default")
 	}
-	if cfg.SecurityAlerts.MinAgeDays != 30 || cfg.SecurityAlerts.MinSeverity != "high" {
+	if cfg.SecurityAlerts.MinAgeDays != 30 || cfg.SecurityAlerts.MinSeverity != "high" || cfg.SecurityAlerts.IncludeArchivedRepos {
 		t.Errorf("security alerts = %+v", cfg.SecurityAlerts)
 	}
 }
@@ -76,27 +76,28 @@ func TestLoad_Defaults(t *testing.T) {
 func TestLoad_AllFeatures(t *testing.T) {
 	rules := `[{"name":"eng","okta_group_pattern":"^eng-","github_team_prefix":"eng-","create_team_if_missing":true,"team_privacy":"secret"}]`
 	cfg, err := load(t, with(map[string]string{
-		"APP_LOG_LEVEL":                        "debug",
-		"APP_LISTEN_ADDR":                      "127.0.0.1:9000",
-		"APP_BASE_PATH":                        "prod/",
-		"APP_PUBLIC_URL":                       "https://ops.example.com/prod/",
-		"APP_ADMIN_TOKEN":                      "0123456789abcdef",
-		"APP_GITHUB_INSTALLATION_ID":           "456",
-		"APP_GITHUB_BASE_URL":                  "https://ghe.example.com/api/v3/",
-		"APP_PR_COMPLIANCE_ENABLED":            "true",
-		"APP_PR_MONITORED_BRANCHES":            "main, release/* ,",
-		"APP_OKTA_DOMAIN":                      "acme.okta.com",
-		"APP_OKTA_CLIENT_ID":                   "client",
-		"APP_OKTA_PRIVATE_KEY":                 strings.ReplaceAll(testPEM, "\n", `\n`),
-		"APP_OKTA_SYNC_RULES":                  rules,
-		"APP_OKTA_SYNC_SAFETY_THRESHOLD":       "0.25",
-		"APP_OKTA_ORPHANED_USER_NOTIFICATIONS": "false",
-		"APP_SECURITY_ALERTS_ENABLED":          "1",
-		"APP_SECURITY_ALERTS_MIN_AGE_DAYS":     "7",
-		"APP_SECURITY_ALERTS_MIN_SEVERITY":     "CRITICAL",
-		"APP_SLACK_TOKEN":                      "xoxb-1",
-		"APP_SLACK_CHANNEL":                    "C1",
-		"APP_SLACK_API_URL":                    "https://slack.test/api",
+		"APP_LOG_LEVEL":                              "debug",
+		"APP_LISTEN_ADDR":                            "127.0.0.1:9000",
+		"APP_BASE_PATH":                              "prod/",
+		"APP_PUBLIC_URL":                             "https://ops.example.com/prod/",
+		"APP_ADMIN_TOKEN":                            "0123456789abcdef",
+		"APP_GITHUB_INSTALLATION_ID":                 "456",
+		"APP_GITHUB_BASE_URL":                        "https://ghe.example.com/api/v3/",
+		"APP_PR_COMPLIANCE_ENABLED":                  "true",
+		"APP_PR_MONITORED_BRANCHES":                  "main, release/* ,",
+		"APP_OKTA_DOMAIN":                            "acme.okta.com",
+		"APP_OKTA_CLIENT_ID":                         "client",
+		"APP_OKTA_PRIVATE_KEY":                       strings.ReplaceAll(testPEM, "\n", `\n`),
+		"APP_OKTA_SYNC_RULES":                        rules,
+		"APP_OKTA_SYNC_SAFETY_THRESHOLD":             "0.25",
+		"APP_OKTA_ORPHANED_USER_NOTIFICATIONS":       "false",
+		"APP_SECURITY_ALERTS_ENABLED":                "1",
+		"APP_SECURITY_ALERTS_MIN_AGE_DAYS":           "7",
+		"APP_SECURITY_ALERTS_MIN_SEVERITY":           "CRITICAL",
+		"APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS": "true",
+		"APP_SLACK_TOKEN":                            "xoxb-1",
+		"APP_SLACK_CHANNEL":                          "C1",
+		"APP_SLACK_API_URL":                          "https://slack.test/api",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +115,7 @@ func TestLoad_AllFeatures(t *testing.T) {
 	if len(cfg.Okta.SyncRules) != 1 || !cfg.Okta.SyncRules[0].CreateTeamIfMissing {
 		t.Errorf("rules = %+v", cfg.Okta.SyncRules)
 	}
-	if cfg.SecurityAlerts.MinAgeDays != 7 || cfg.SecurityAlerts.MinSeverity != "critical" {
+	if cfg.SecurityAlerts.MinAgeDays != 7 || cfg.SecurityAlerts.MinSeverity != "critical" || !cfg.SecurityAlerts.IncludeArchivedRepos {
 		t.Errorf("security alerts = %+v", cfg.SecurityAlerts)
 	}
 	if !cfg.Slack.Enabled || cfg.Slack.APIURL != "https://slack.test/api/" {

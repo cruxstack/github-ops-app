@@ -132,7 +132,7 @@ func TestReports_DailyEmptyReportIsRemembered(t *testing.T) {
 	}}
 	none := &domain.SecurityAlertsReport{AlertsByRepo: map[string][]domain.SecurityAlert{}}
 	var current *domain.SecurityAlertsReport
-	h.github.ListSecurityAlertsFn = func(context.Context, int, string) (*domain.SecurityAlertsReport, error) {
+	h.github.ListSecurityAlertsFn = func(context.Context, domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
 		return current, nil
 	}
 

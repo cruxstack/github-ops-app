@@ -35,32 +35,30 @@ var codeScanningRuleSeverity = map[string]string{
 	"note":    domain.SeverityLow,
 }
 
-// ListSecurityAlerts fetches open security alerts across the org that were
-// created more than minAgeDays ago and are at or above minSeverity. It
-// covers dependabot, code scanning, and secret scanning alerts. A source that
-// fails is recorded in the report's errors and the others still run.
-func (c *Client) ListSecurityAlerts(ctx context.Context, minAgeDays int, minSeverity string) (*domain.SecurityAlertsReport, error) {
+// ListSecurityAlerts fetches the open security alerts across the org that
+// were created more than query.MinAgeDays ago and are at or above
+// query.MinSeverity, leaving out those in archived repositories unless
+// query.IncludeArchivedRepos is set. It covers dependabot, code scanning,
+// and secret scanning alerts. A source that fails is recorded in the
+// report's errors and the others still run.
+func (c *Client) ListSecurityAlerts(ctx context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
 	now := time.Now()
-	cutoff := now.AddDate(0, 0, -minAgeDays)
+	cutoff := now.AddDate(0, 0, -query.MinAgeDays)
 
 	report := &domain.SecurityAlertsReport{
-		MinAgeDays:   minAgeDays,
-		MinSeverity:  minSeverity,
+		MinAgeDays:   query.MinAgeDays,
+		MinSeverity:  query.MinSeverity,
 		AlertsByRepo: make(map[string][]domain.SecurityAlert),
 	}
-	add := func(alert domain.SecurityAlert) {
-		alert.AgeDays = int(now.Sub(alert.CreatedAt).Hours() / 24)
-		alert.Summary = truncate(alert.Summary, maxSummaryLen)
-		report.AlertsByRepo[alert.Repo] = append(report.AlertsByRepo[alert.Repo], alert)
-		report.TotalAlerts++
-	}
+	var alerts []domain.SecurityAlert
+	add := func(alert domain.SecurityAlert) { alerts = append(alerts, alert) }
 
 	for _, fetch := range []func(context.Context, time.Time, string, func(domain.SecurityAlert)) error{
 		c.fetchDependabotAlerts,
 		c.fetchCodeScanningAlerts,
 		c.fetchSecretScanningAlerts,
 	} {
-		if err := fetch(ctx, cutoff, minSeverity, add); err != nil {
+		if err := fetch(ctx, cutoff, query.MinSeverity, add); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -68,7 +66,50 @@ func (c *Client) ListSecurityAlerts(ctx context.Context, minAgeDays int, minSeve
 		}
 	}
 
+	// without the archived repositories, every alert is reported, so a
+	// failed lookup can't hide one
+	var archived map[string]bool
+	if !query.IncludeArchivedRepos && len(alerts) > 0 {
+		var err error
+		if archived, err = c.archivedRepos(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			report.Errors = append(report.Errors, err.Error())
+		}
+	}
+
+	for _, alert := range alerts {
+		if archived[strings.ToLower(alert.Repo)] {
+			report.ArchivedAlerts++
+			continue
+		}
+		alert.AgeDays = int(now.Sub(alert.CreatedAt).Hours() / 24)
+		alert.Summary = truncate(alert.Summary, maxSummaryLen)
+		report.AlertsByRepo[alert.Repo] = append(report.AlertsByRepo[alert.Repo], alert)
+		report.TotalAlerts++
+	}
+
 	return report, nil
+}
+
+// archivedRepos returns the lowercased full names of the org's archived
+// repositories. Alerts don't say whether their repository is archived.
+func (c *Client) archivedRepos(ctx context.Context) (map[string]bool, error) {
+	opts := &github.RepositoryListByOrgOptions{
+		Type:        "all",
+		ListOptions: github.ListOptions{PerPage: 100},
+	}
+	archived := map[string]bool{}
+	for repo, err := range c.gh.Repositories.ListByOrgIter(ctx, c.org, opts) {
+		if err != nil {
+			return nil, fmt.Errorf("failed to list repositories in org '%s' to leave out archived ones: %w", c.org, err)
+		}
+		if repo.GetArchived() {
+			archived[strings.ToLower(repo.GetFullName())] = true
+		}
+	}
+	return archived, nil
 }
 
 // The fetchers below request alerts oldest first, so they stop paging at

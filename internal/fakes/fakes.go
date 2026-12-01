@@ -45,7 +45,7 @@ type GitHub struct {
 	GetTeamMembersFn     func(ctx context.Context, teamSlug string) ([]string, error)
 	ListOrgMembersFn     func(ctx context.Context) ([]string, error)
 	GetAppSlugFn         func(ctx context.Context) (string, error)
-	ListSecurityAlertsFn func(ctx context.Context, minAgeDays int, minSeverity string) (*domain.SecurityAlertsReport, error)
+	ListSecurityAlertsFn func(ctx context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error)
 }
 
 var _ domain.GitHubClient = (*GitHub)(nil)
@@ -98,14 +98,14 @@ func (f *GitHub) GetAppSlug(ctx context.Context) (string, error) {
 	return "ops-app", nil
 }
 
-func (f *GitHub) ListSecurityAlerts(ctx context.Context, minAgeDays int, minSeverity string) (*domain.SecurityAlertsReport, error) {
+func (f *GitHub) ListSecurityAlerts(ctx context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error) {
 	f.record("ListSecurityAlerts")
 	if f.ListSecurityAlertsFn != nil {
-		return f.ListSecurityAlertsFn(ctx, minAgeDays, minSeverity)
+		return f.ListSecurityAlertsFn(ctx, query)
 	}
 	return &domain.SecurityAlertsReport{
-		MinAgeDays:   minAgeDays,
-		MinSeverity:  minSeverity,
+		MinAgeDays:   query.MinAgeDays,
+		MinSeverity:  query.MinSeverity,
 		AlertsByRepo: map[string][]domain.SecurityAlert{},
 	}, nil
 }

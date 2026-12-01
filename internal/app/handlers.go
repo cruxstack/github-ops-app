@@ -392,7 +392,11 @@ func (a *App) runSecurityAlerts(ctx context.Context, requested bool) (*domain.Se
 		return nil, fmt.Errorf("security alerts: %w", domain.ErrFeatureDisabled)
 	}
 
-	alerts, err := a.github.ListSecurityAlerts(ctx, a.cfg.SecurityAlerts.MinAgeDays, a.cfg.SecurityAlerts.MinSeverity)
+	alerts, err := a.github.ListSecurityAlerts(ctx, domain.SecurityAlertsQuery{
+		MinAgeDays:           a.cfg.SecurityAlerts.MinAgeDays,
+		MinSeverity:          a.cfg.SecurityAlerts.MinSeverity,
+		IncludeArchivedRepos: a.cfg.SecurityAlerts.IncludeArchivedRepos,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list security alerts for org '%s': %w", a.cfg.GitHub.Org, err)
 	}
@@ -403,6 +407,7 @@ func (a *App) runSecurityAlerts(ctx context.Context, requested bool) (*domain.Se
 	a.logger.InfoContext(ctx, "security alerts check completed",
 		"alerts", alerts.TotalAlerts,
 		"repos", alerts.RepoCount(),
+		"archived_alerts", alerts.ArchivedAlerts,
 		"errors", len(alerts.Errors))
 
 	a.postReport(ctx, report{

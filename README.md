@@ -177,11 +177,12 @@ private key, and rules.
 
 ### Security Alerts (optional)
 
-| Variable                           | Description                                      |
-| ---------------------------------- | ------------------------------------------------ |
-| `APP_SECURITY_ALERTS_ENABLED`      | `true` to enable the report                      |
-| `APP_SECURITY_ALERTS_MIN_AGE_DAYS` | Minimum alert age in days (default: `30`)        |
-| `APP_SECURITY_ALERTS_MIN_SEVERITY` | `critical`, `high` (default), `medium`, or `low` |
+| Variable                                     | Description                                                       |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `APP_SECURITY_ALERTS_ENABLED`                | `true` to enable the report                                       |
+| `APP_SECURITY_ALERTS_MIN_AGE_DAYS`           | Minimum alert age in days (default: `30`)                         |
+| `APP_SECURITY_ALERTS_MIN_SEVERITY`           | `critical`, `high` (default), `medium`, or `low`                  |
+| `APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS` | `true` to also report alerts in archived repos (default: `false`) |
 
 Code scanning alerts use their security severity, or for rules without one,
 `error` as high, `warning` as medium, and `note` as low. Secret scanning alerts
@@ -354,7 +355,10 @@ pass, as on GitHub.
 2. **Fetch**: read every page of open Dependabot, code scanning, and secret
    scanning alerts in the organization, oldest first
 3. **Filter**: keep alerts older than the minimum age at or above the minimum
-   severity
+   severity, and leave out those in archived repositories, unless
+   `APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS=true`. The report notes how
+   many it left out. If the repositories can't be listed, it keeps every
+   alert and shows the error.
 4. **Report**: post the alerts by repository to Slack, with any source that
    failed
 
