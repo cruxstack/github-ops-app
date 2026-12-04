@@ -6,7 +6,7 @@
 - **Features**: Okta group sync, PR compliance monitoring, stale security alert reports, Slack notifications, a Slack slash command and setup page (all optional)
 - **Entry points**:
   - `cmd/server/main.go` - HTTP server with graceful shutdown
-  - `cmd/lambda/` - Lambda adapter: API Gateway HTTP API (2.0) requests, EventBridge scheduled events, and its own async invocations for jobs started from Slack
+  - `cmd/lambda/` - Lambda adapter: API Gateway REST API (1.0, converted to 2.0 in `rest.go`) and HTTP API (2.0) requests, EventBridge scheduled events, and its own async invocations for jobs started from Slack
   - `cmd/sample/main.go` - **DO NOT RUN** (requires live credentials)
 - **Packages**:
   - `internal/service/` - composition root shared by both entry points: github-app-setup-go runtime (load, retry, reload), health, installer, and Slack setup routes, swaps the app on reload
