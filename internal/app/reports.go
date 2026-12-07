@@ -139,13 +139,25 @@ func fingerprint(lines []string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// oktaSyncFingerprint covers the teams synced, which of them failed, and
-// the members skipped. Members added and removed are changes, which are
-// posted anyway. Error text is left out, since it can differ from one run to
-// the next for the same failure.
-func oktaSyncFingerprint(reports []*domain.SyncReport) string {
+// oktaSyncFingerprint covers the teams synced, which of them failed, the
+// members skipped, and the members who fail the member policy and how.
+// Members added and removed are changes, which are posted anyway. Error
+// text is left out, since it can differ from one run to the next for the
+// same failure.
+func oktaSyncFingerprint(result *domain.SyncResult) string {
 	var lines []string
-	for _, r := range reports {
+	for _, m := range result.NonCompliant {
+		for _, v := range m.Violations {
+			lines = append(lines, "non-compliant "+strings.ToLower(m.Login)+" "+v.Key())
+		}
+		if m.KeptOut {
+			lines = append(lines, "kept-out "+strings.ToLower(m.Login))
+		}
+	}
+	if len(result.PolicyErrors) > 0 {
+		lines = append(lines, "policy-errors")
+	}
+	for _, r := range result.Reports {
 		team := strings.Join([]string{r.Rule, r.OktaGroup, r.GitHubTeam}, "|")
 		lines = append(lines, "team "+team)
 		if r.HasErrors() {

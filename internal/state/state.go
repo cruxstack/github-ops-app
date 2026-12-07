@@ -139,7 +139,8 @@ type SSMClient interface {
 }
 
 // SSM keeps each record in a String parameter named prefix + key. Records
-// are not secret, so they are not encrypted.
+// are not secret, so they are not encrypted. Parameters use intelligent
+// tiering, so a record over 4 KB is kept as an advanced parameter.
 type SSM struct {
 	client SSMClient
 	prefix string
@@ -190,6 +191,9 @@ func (s *SSM) Put(ctx context.Context, key string, value []byte) error {
 		Value:     aws.String(string(value)),
 		Type:      ssmtypes.ParameterTypeString,
 		Overwrite: aws.Bool(true),
+		// a standard parameter holds 4 KB; a larger record, such as the
+		// notices sent to hundreds of members, becomes an advanced one
+		Tier: ssmtypes.ParameterTierIntelligentTiering,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to write state parameter '%s': %w", name, err)

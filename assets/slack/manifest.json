@@ -13,6 +13,11 @@
             "display_name": "GitHub Ops",
             "always_online": false
         },
+        "app_home": {
+            "home_tab_enabled": false,
+            "messages_tab_enabled": true,
+            "messages_tab_read_only_enabled": true
+        },
         "slash_commands": [
             {
                 "command": "/github-ops",
@@ -31,7 +36,9 @@
             "bot": [
                 "chat:write",
                 "chat:write.public",
-                "commands"
+                "commands",
+                "users:read",
+                "users:read.email"
             ]
         }
     },

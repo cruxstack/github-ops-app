@@ -30,6 +30,21 @@ type GitHubClient interface {
 	// that match query. It covers dependabot, code scanning, and secret
 	// scanning alerts.
 	ListSecurityAlerts(ctx context.Context, query SecurityAlertsQuery) (*SecurityAlertsReport, error)
+
+	// GetUserName returns the name on a user's GitHub profile, or "".
+	GetUserName(ctx context.Context, login string) (string, error)
+
+	// ListUserSSHKeys returns a user's public SSH authentication and
+	// signing keys.
+	ListUserSSHKeys(ctx context.Context, login string) ([]SSHKey, error)
+}
+
+// MemberChecker checks group members' GitHub accounts against the member
+// policy. Implemented by internal/policy.Checker.
+type MemberChecker interface {
+	// CheckMember returns how a member's GitHub account fails the policy,
+	// or nothing if it complies. profile is what Okta knows about them.
+	CheckMember(ctx context.Context, login string, profile UserProfile) ([]PolicyViolation, error)
 }
 
 // OktaClient defines the Okta API operations the application uses.
@@ -50,7 +65,12 @@ type Notifier interface {
 	NotifyPRBypass(ctx context.Context, result *PRComplianceResult, repoFullName string) error
 
 	// NotifyOktaSync sends a notification with Okta sync results.
-	NotifyOktaSync(ctx context.Context, reports []*SyncReport, githubOrg string) error
+	NotifyOktaSync(ctx context.Context, result *SyncResult, githubOrg string) error
+
+	// NotifyMember sends a member a direct message saying how their GitHub
+	// account fails the member policy and how to fix it. The member is
+	// found by their email; ErrRecipientNotFound means no one has it.
+	NotifyMember(ctx context.Context, notice *PolicyNotice) error
 
 	// NotifyOrphanedUsers sends a notification about organization members
 	// not in any synced teams.

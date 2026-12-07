@@ -92,6 +92,7 @@ func (c *Client) getGroupMembers(ctx context.Context, groupID string) (*domain.G
 	result := &domain.GroupMembersResult{
 		Members:                 []string{},
 		SkippedNoGitHubUsername: []string{},
+		Profiles:                map[string]domain.UserProfile{},
 	}
 	for {
 		for i := range users {
@@ -119,6 +120,12 @@ func (c *Client) addMember(user *okta.User, result *domain.GroupMembersResult) {
 	username := normalizeUsername(c.profileString(&profile, c.githubUserField))
 	if domain.IsValidGitHubLogin(username) {
 		result.Members = append(result.Members, username)
+		result.Profiles[strings.ToLower(username)] = domain.UserProfile{
+			Email:     profile.GetEmail(),
+			FirstName: strings.TrimSpace(profile.GetFirstName()),
+			LastName:  strings.TrimSpace(profile.GetLastName()),
+			NickName:  strings.TrimSpace(profile.GetNickName()),
+		}
 		return
 	}
 
@@ -188,6 +195,7 @@ func (c *Client) GetGroupsByPattern(ctx context.Context, pattern string) ([]*dom
 		} else {
 			info.Members = members.Members
 			info.SkippedNoGitHubUsername = members.SkippedNoGitHubUsername
+			info.Profiles = members.Profiles
 		}
 		matched = append(matched, info)
 	}
@@ -210,5 +218,6 @@ func (c *Client) GetGroupInfo(ctx context.Context, name string) (*domain.GroupIn
 		Name:                    name,
 		Members:                 members.Members,
 		SkippedNoGitHubUsername: members.SkippedNoGitHubUsername,
+		Profiles:                members.Profiles,
 	}, nil
 }

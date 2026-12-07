@@ -46,6 +46,8 @@ type GitHub struct {
 	ListOrgMembersFn     func(ctx context.Context) ([]string, error)
 	GetAppSlugFn         func(ctx context.Context) (string, error)
 	ListSecurityAlertsFn func(ctx context.Context, query domain.SecurityAlertsQuery) (*domain.SecurityAlertsReport, error)
+	GetUserNameFn        func(ctx context.Context, login string) (string, error)
+	ListUserSSHKeysFn    func(ctx context.Context, login string) ([]domain.SSHKey, error)
 }
 
 var _ domain.GitHubClient = (*GitHub)(nil)
@@ -110,6 +112,22 @@ func (f *GitHub) ListSecurityAlerts(ctx context.Context, query domain.SecurityAl
 	}, nil
 }
 
+func (f *GitHub) GetUserName(ctx context.Context, login string) (string, error) {
+	f.record("GetUserName")
+	if f.GetUserNameFn != nil {
+		return f.GetUserNameFn(ctx, login)
+	}
+	return "", nil
+}
+
+func (f *GitHub) ListUserSSHKeys(ctx context.Context, login string) ([]domain.SSHKey, error) {
+	f.record("ListUserSSHKeys")
+	if f.ListUserSSHKeysFn != nil {
+		return f.ListUserSSHKeysFn(ctx, login)
+	}
+	return nil, nil
+}
+
 // Okta is a fake domain.OktaClient.
 type Okta struct {
 	calls
@@ -143,10 +161,14 @@ type Notifier struct {
 
 	Err error
 
+	// MemberErr, when set, is returned by NotifyMember instead of Err.
+	MemberErr error
+
 	PRBypasses     []*domain.PRComplianceResult
-	OktaSyncs      [][]*domain.SyncReport
+	OktaSyncs      []*domain.SyncResult
 	OrphanedUsers  []*domain.OrphanedUsersReport
 	SecurityAlerts []*domain.SecurityAlertsReport
+	MemberNotices  []*domain.PolicyNotice
 	Replies        []Reply
 }
 
@@ -160,11 +182,22 @@ func (f *Notifier) NotifyPRBypass(_ context.Context, result *domain.PRCompliance
 	return f.Err
 }
 
-func (f *Notifier) NotifyOktaSync(_ context.Context, reports []*domain.SyncReport, _ string) error {
+func (f *Notifier) NotifyOktaSync(_ context.Context, result *domain.SyncResult, _ string) error {
 	f.record("NotifyOktaSync")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.OktaSyncs = append(f.OktaSyncs, reports)
+	f.OktaSyncs = append(f.OktaSyncs, result)
+	return f.Err
+}
+
+func (f *Notifier) NotifyMember(_ context.Context, notice *domain.PolicyNotice) error {
+	f.record("NotifyMember")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.MemberErr != nil {
+		return f.MemberErr
+	}
+	f.MemberNotices = append(f.MemberNotices, notice)
 	return f.Err
 }
 
@@ -198,12 +231,24 @@ type Reply struct {
 	Text        string
 }
 
-// Sent returns how many notifications of every kind were sent, not
-// counting command replies.
+// Sent returns how many reports of every kind were sent, not counting
+// direct messages to members or command replies.
 func (f *Notifier) Sent() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.PRBypasses) + len(f.OktaSyncs) + len(f.OrphanedUsers) + len(f.SecurityAlerts)
+}
+
+// MemberLogins returns the logins of the members who were sent a notice,
+// in order.
+func (f *Notifier) MemberLogins() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	logins := make([]string, 0, len(f.MemberNotices))
+	for _, n := range f.MemberNotices {
+		logins = append(logins, n.Member.Login)
+	}
+	return logins
 }
 
 // LastReply returns the text of the last command reply, or "".

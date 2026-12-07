@@ -155,15 +155,33 @@ type GroupInfo struct {
 	Name                    string
 	Members                 []string
 	SkippedNoGitHubUsername []string
+	// Profiles holds what Okta knows about each member, by lowercased
+	// GitHub login. A member may have no entry.
+	Profiles map[string]UserProfile
 	// Err is set when the group's members could not be fetched. Such a
 	// group must not be synced, since its member list is incomplete.
 	Err error
+}
+
+// Profile returns the Okta profile of the member with the given GitHub
+// login, or an empty profile.
+func (g *GroupInfo) Profile(login string) UserProfile {
+	return g.Profiles[strings.ToLower(login)]
 }
 
 // GroupMembersResult contains the results of fetching group members.
 type GroupMembersResult struct {
 	Members                 []string
 	SkippedNoGitHubUsername []string
+	Profiles                map[string]UserProfile
+}
+
+// UserProfile is what Okta knows about a group member.
+type UserProfile struct {
+	Email     string
+	FirstName string
+	LastName  string
+	NickName  string
 }
 
 // SyncReport contains the results of syncing a single Okta group to a GitHub
@@ -176,7 +194,11 @@ type SyncReport struct {
 	MembersRemoved             []string
 	MembersSkippedExternal     []string
 	MembersSkippedNoGHUsername []string
-	Errors                     []string
+	// MembersNonCompliant are group members whose GitHub accounts fail the
+	// member policy. When the policy is enforced, they were kept out of the
+	// team.
+	MembersNonCompliant []string
+	Errors              []string
 	// TeamResolved is true when GitHubTeam is the slug of an existing team.
 	TeamResolved bool
 	// Members are the team's members after the sync, when its members were
@@ -203,6 +225,45 @@ type OrphanedUsersReport struct {
 // SyncResult contains the report for every synced group.
 type SyncResult struct {
 	Reports []*SyncReport
+	// Policy is the member policy the sync checked members against; its
+	// zero value means there was none.
+	Policy MemberPolicy
+	// NonCompliant are the members whose GitHub accounts fail the member
+	// policy, sorted by login.
+	NonCompliant []*NonCompliantMember
+	// PolicyErrors describe the members whose accounts could not be
+	// checked. They were synced as if they complied.
+	PolicyErrors []string
+	// NameFailingSince is when each member who fails the name requirement
+	// was first found failing it, by lowercased login, for the next sync to
+	// count their grace period from. It is nil when the policy has no name
+	// grace period, or when the earlier record couldn't be read.
+	NameFailingSince map[string]time.Time
+}
+
+// HasErrors returns true if any team failed to sync or any member could
+// not be checked against the member policy.
+func (r *SyncResult) HasErrors() bool {
+	if len(r.PolicyErrors) > 0 {
+		return true
+	}
+	for _, report := range r.Reports {
+		if report.HasErrors() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsNonCompliant returns true if the member with the given login fails the
+// member policy.
+func (r *SyncResult) IsNonCompliant(login string) bool {
+	for _, m := range r.NonCompliant {
+		if strings.EqualFold(m.Login, login) {
+			return true
+		}
+	}
+	return false
 }
 
 // ManagedTeams returns the slug of every team the sync targeted, whether or

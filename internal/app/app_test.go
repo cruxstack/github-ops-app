@@ -299,7 +299,7 @@ func TestOktaSync_TotalFailureIsReportedAndReturned(t *testing.T) {
 	if err := h.app.RunScheduled(context.Background(), ActionOktaSync); err == nil {
 		t.Fatal("total failure returned no error")
 	}
-	if len(h.notifier.OktaSyncs) != 1 || !h.notifier.OktaSyncs[0][0].HasErrors() {
+	if len(h.notifier.OktaSyncs) != 1 || !h.notifier.OktaSyncs[0].Reports[0].HasErrors() {
 		t.Error("failed sync was not reported")
 	}
 	if h.github.Count("ListOrgMembers") != 0 {

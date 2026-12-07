@@ -204,7 +204,7 @@ func TestSetup_CreateInstallFinish(t *testing.T) {
 		t.Fatalf("install: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	q := loc.Query()
-	if q.Get("client_id") != "123.456" || q.Get("scope") != "chat:write,chat:write.public,commands" ||
+	if q.Get("client_id") != "123.456" || q.Get("scope") != "chat:write,chat:write.public,commands,users:read,users:read.email" ||
 		q.Get("redirect_uri") != "https://ops.example.com/prod/slack/oauth/callback" {
 		t.Errorf("authorize query = %v", q)
 	}
@@ -312,6 +312,10 @@ func TestManifest(t *testing.T) {
 				Command string `json:"command"`
 				URL     string `json:"url"`
 			} `json:"slash_commands"`
+			AppHome struct {
+				MessagesTab         bool `json:"messages_tab_enabled"`
+				MessagesTabReadOnly bool `json:"messages_tab_read_only_enabled"`
+			} `json:"app_home"`
 		} `json:"features"`
 		OAuth struct {
 			RedirectURLs []string `json:"redirect_urls"`
@@ -330,6 +334,31 @@ func TestManifest(t *testing.T) {
 	if len(m.OAuth.RedirectURLs) != 1 || m.OAuth.RedirectURLs[0] != "https://ops.example.com/slack/oauth/callback" ||
 		strings.Join(m.OAuth.Scopes.Bot, ",") != strings.Join(BotScopes, ",") {
 		t.Errorf("oauth = %+v", m.OAuth)
+	}
+	if !m.Features.AppHome.MessagesTab || !m.Features.AppHome.MessagesTabReadOnly {
+		t.Errorf("app home = %+v, want a read-only messages tab for direct messages", m.Features.AppHome)
+	}
+}
+
+// TestManifestMatchesAsset keeps the manifest in assets/slack, for creating
+// the app by hand, the same as the one the setup page uses, apart from its
+// example URLs.
+func TestManifestMatchesAsset(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "assets", "slack", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asset, generated map[string]any
+	if err := json.Unmarshal(raw, &asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(Manifest("GitHub Ops", "/github-ops", "https://github-ops.example.com"), &generated); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(generated)
+	got, _ := json.Marshal(asset)
+	if string(got) != string(want) {
+		t.Errorf("assets/slack/manifest.json differs from the generated manifest:\nasset:     %s\ngenerated: %s", got, want)
 	}
 }
 

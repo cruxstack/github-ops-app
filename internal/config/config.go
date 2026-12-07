@@ -88,6 +88,7 @@ type Config struct {
 	GitHub         GitHub
 	PRCompliance   PRCompliance
 	Okta           Okta
+	MemberPolicy   MemberPolicy
 	SecurityAlerts SecurityAlerts
 	Slack          Slack
 	Reports        Reports
@@ -190,6 +191,23 @@ type Okta struct {
 	OrphanedUserNotifications bool
 }
 
+// MemberPolicy configures what group members' GitHub accounts must meet to
+// be synced to teams.
+type MemberPolicy struct {
+	domain.MemberPolicy
+	// NotifyMembers sends members who fail the policy a Slack direct
+	// message, again only when what they must fix changes. It is true only
+	// while the policy is enabled and Slack is configured or pending.
+	NotifyMembers bool
+}
+
+// KeepsState returns true if the policy keeps records across syncs: the
+// notices sent to members, or when members began failing the name
+// requirement.
+func (p MemberPolicy) KeepsState() bool {
+	return p.NotifyMembers || p.HasNameGrace()
+}
+
 // SecurityAlerts configures stale security alert reports.
 type SecurityAlerts struct {
 	Enabled     bool
@@ -220,7 +238,10 @@ type Slack struct {
 	ChannelOrphanedUsers  string
 	ChannelSecurityAlerts string
 	PRBypassFooterNote    string
-	APIURL                string
+	// MemberPolicyFooterNote ends the direct messages the member policy
+	// sends.
+	MemberPolicyFooterNote string
+	APIURL                 string
 }
 
 // CommandsEnabled returns true when the slash command is turned on.
@@ -303,7 +324,8 @@ func Load(ctx context.Context, env Env) (*Config, error) {
 	cfg.Okta = r.okta()
 	cfg.SecurityAlerts = r.securityAlerts()
 	cfg.Slack = r.slack(cfg.SlackApp.SetupEnabled)
-	cfg.Reports = r.reports()
+	cfg.MemberPolicy = r.memberPolicy(cfg.Okta.Enabled, cfg.Slack)
+	cfg.Reports = r.reports(cfg.MemberPolicy)
 
 	if err := r.err(); err != nil {
 		return nil, err
@@ -716,6 +738,7 @@ func (r *reader) slack(setup bool) Slack {
 		PRBypassFooterNote:    r.str("APP_SLACK_FOOTER_NOTE_PR_BYPASS"),
 		APIURL:                r.url("APP_SLACK_API_URL"),
 	}
+	s.MemberPolicyFooterNote = r.str("APP_SLACK_FOOTER_NOTE_MEMBER_POLICY")
 	for _, user := range s.CommandAllowedUsers {
 		if !slackUserPattern.MatchString(user) {
 			r.fail(fmt.Errorf("APP_SLACK_COMMAND_ALLOWED_USERS: %q is not a slack user id, such as U0123ABCD", user))
@@ -749,6 +772,60 @@ func (r *reader) slack(setup bool) Slack {
 	return s
 }
 
+// memberPolicy reads the member policy. It needs the okta sync, which
+// enforces it.
+func (r *reader) memberPolicy(oktaEnabled bool, slack Slack) MemberPolicy {
+	var p MemberPolicy
+	for _, item := range r.list("APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES", nil) {
+		rule, err := domain.ParseKeyRule(item)
+		if err != nil {
+			r.fail(fmt.Errorf("APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES: %w", err))
+			continue
+		}
+		p.ProhibitedKeys = append(p.ProhibitedKeys, rule)
+	}
+	switch v := strings.ToLower(r.str("APP_MEMBER_POLICY_NAME")); v {
+	case "", "off":
+	case domain.NamePresent, domain.NameLastName, domain.NameFullName:
+		p.Name = v
+	default:
+		r.fail(fmt.Errorf("APP_MEMBER_POLICY_NAME: %q is not one of off, %s, %s, %s", v, domain.NamePresent, domain.NameLastName, domain.NameFullName))
+	}
+	p.Enforce = r.bool("APP_MEMBER_POLICY_ENFORCE", true)
+	notify := r.bool("APP_MEMBER_POLICY_NOTIFY_MEMBERS", true)
+	if v := r.str("APP_MEMBER_POLICY_NAME_GRACE_DAYS"); v != "" {
+		n, err := strconv.Atoi(v)
+		switch {
+		case err != nil || n < 0:
+			r.fail(fmt.Errorf("APP_MEMBER_POLICY_NAME_GRACE_DAYS: %q is not a non-negative integer", v))
+		case p.Name == "":
+			r.fail(errors.New("APP_MEMBER_POLICY_NAME_GRACE_DAYS requires APP_MEMBER_POLICY_NAME"))
+		case n > 0 && !p.Enforce:
+			r.fail(errors.New("APP_MEMBER_POLICY_NAME_GRACE_DAYS requires APP_MEMBER_POLICY_ENFORCE=true, since members who aren't kept out of teams need no grace period"))
+		default:
+			p.NameGraceDays = n
+		}
+	}
+
+	if !p.Enabled() {
+		for _, key := range []string{"APP_MEMBER_POLICY_ENFORCE", "APP_MEMBER_POLICY_NOTIFY_MEMBERS", "APP_SLACK_FOOTER_NOTE_MEMBER_POLICY"} {
+			if r.plain(key) != "" {
+				r.fail(fmt.Errorf("%s requires APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES or APP_MEMBER_POLICY_NAME", key))
+			}
+		}
+		return p
+	}
+	if !oktaEnabled {
+		r.fail(errors.New("APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES and APP_MEMBER_POLICY_NAME require okta sync, which enforces them"))
+	}
+	slackOn := slack.Enabled || slack.Pending
+	if notify && r.plain("APP_MEMBER_POLICY_NOTIFY_MEMBERS") != "" && !slackOn {
+		r.fail(errors.New("APP_MEMBER_POLICY_NOTIFY_MEMBERS requires APP_SLACK_TOKEN and APP_SLACK_CHANNEL"))
+	}
+	p.NotifyMembers = notify && slackOn
+	return p
+}
+
 // credential returns a secret value. While pending is true, the secret may
 // not have been saved yet, so an SSM parameter that doesn't exist reads as
 // unset instead of failing.
@@ -769,7 +846,10 @@ func (r *reader) credential(key string, pending bool) string {
 	return resolved
 }
 
-func (r *reader) reports() Reports {
+// reports reads how reports repeat and where state is kept. State is kept
+// for daily reports, and for the member policy's records: the notices sent
+// to members, and when they began failing the name requirement.
+func (r *reader) reports(policy MemberPolicy) Reports {
 	rep := Reports{Repeat: ReportRepeatEveryRun, DailyTime: DefaultReportDailyTime, Location: time.UTC}
 	switch v := strings.ToLower(r.str("APP_REPORT_REPEAT")); v {
 	case "":
@@ -796,6 +876,12 @@ func (r *reader) reports() Reports {
 			rep.DailyTime = TimeOfDay{Hour: t.Hour(), Minute: t.Minute()}
 		}
 	}
+	keepsState := daily || policy.KeepsState()
+	stateOnly := func(key string) {
+		if !keepsState {
+			r.fail(fmt.Errorf("%s requires APP_REPORT_REPEAT=%s, member policy notifications, or a name grace period", key, ReportRepeatDaily))
+		}
+	}
 	if v := r.str("APP_REPORT_TIMEZONE"); v != "" {
 		dailyOnly("APP_REPORT_TIMEZONE")
 		loc, err := time.LoadLocation(v)
@@ -809,13 +895,13 @@ func (r *reader) reports() Reports {
 	rep.StateSSMPrefix = r.str("APP_STATE_SSM_PREFIX")
 	rep.StateFile = r.str("APP_STATE_FILE")
 	if rep.StateSSMPrefix != "" {
-		dailyOnly("APP_STATE_SSM_PREFIX")
+		stateOnly("APP_STATE_SSM_PREFIX")
 		if !ssmPrefixPattern.MatchString(rep.StateSSMPrefix) {
 			r.fail(fmt.Errorf("APP_STATE_SSM_PREFIX: %q must start and end with a slash, such as /github-ops-app/state/", rep.StateSSMPrefix))
 		}
 	}
 	if rep.StateFile != "" {
-		dailyOnly("APP_STATE_FILE")
+		stateOnly("APP_STATE_FILE")
 	}
 	inLambda := r.has("AWS_LAMBDA_FUNCTION_NAME")
 	switch {
@@ -825,6 +911,10 @@ func (r *reader) reports() Reports {
 		r.fail(errors.New("APP_STATE_FILE does not persist in lambda: use APP_STATE_SSM_PREFIX"))
 	case inLambda && daily && rep.StateSSMPrefix == "":
 		r.fail(fmt.Errorf("APP_STATE_SSM_PREFIX is required in lambda when APP_REPORT_REPEAT is %s", ReportRepeatDaily))
+	case inLambda && policy.NotifyMembers && rep.StateSSMPrefix == "":
+		r.fail(errors.New("APP_STATE_SSM_PREFIX is required in lambda when the member policy notifies members, so each is told once"))
+	case inLambda && policy.HasNameGrace() && rep.StateSSMPrefix == "":
+		r.fail(errors.New("APP_STATE_SSM_PREFIX is required in lambda when the member policy has a name grace period, so it ends"))
 	}
 	return rep
 }
@@ -874,6 +964,12 @@ type RedactedConfig struct {
 	OktaSyncRules                 []domain.SyncRule `json:"okta_sync_rules"`
 	OktaSyncSafetyThreshold       float64           `json:"okta_sync_safety_threshold"`
 	OktaOrphanedUserNotifications bool              `json:"okta_orphaned_user_notifications"`
+
+	MemberPolicyProhibitedKeyTypes []domain.KeyRule `json:"member_policy_prohibited_key_types"`
+	MemberPolicyName               string           `json:"member_policy_name"`
+	MemberPolicyEnforce            bool             `json:"member_policy_enforce"`
+	MemberPolicyNotifyMembers      bool             `json:"member_policy_notify_members"`
+	MemberPolicyNameGraceDays      int              `json:"member_policy_name_grace_days"`
 
 	SecurityAlertsEnabled              bool   `json:"security_alerts_enabled"`
 	SecurityAlertsMinAgeDays           int    `json:"security_alerts_min_age_days"`
@@ -939,6 +1035,12 @@ func (c *Config) Redacted() RedactedConfig {
 		OktaSyncRules:                 c.Okta.SyncRules,
 		OktaSyncSafetyThreshold:       c.Okta.SyncSafetyThreshold,
 		OktaOrphanedUserNotifications: c.Okta.OrphanedUserNotifications,
+
+		MemberPolicyProhibitedKeyTypes: c.MemberPolicy.ProhibitedKeys,
+		MemberPolicyName:               c.MemberPolicy.Name,
+		MemberPolicyEnforce:            c.MemberPolicy.Enforce,
+		MemberPolicyNotifyMembers:      c.MemberPolicy.NotifyMembers,
+		MemberPolicyNameGraceDays:      c.MemberPolicy.NameGraceDays,
 
 		SecurityAlertsEnabled:              c.SecurityAlerts.Enabled,
 		SecurityAlertsMinAgeDays:           c.SecurityAlerts.MinAgeDays,

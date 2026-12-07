@@ -11,13 +11,15 @@ import (
 	"github.com/cruxstack/github-ops-app/internal/domain"
 )
 
-// post sends blocks to a channel with a plain-text fallback.
-func (s *SlackNotifier) post(ctx context.Context, channel, fallback string, blocks []slack.Block) error {
-	_, _, err := s.client.PostMessageContext(ctx, channel,
+// post sends blocks to a channel with a plain-text fallback, and returns
+// the channel it was posted in and its timestamp, which identify it for a
+// thread reply.
+func (s *SlackNotifier) post(ctx context.Context, channel, fallback string, blocks []slack.Block, opts ...slack.MsgOption) (string, string, error) {
+	opts = append([]slack.MsgOption{
 		slack.MsgOptionBlocks(limitBlocks(blocks)...),
 		slack.MsgOptionText(fallback, true),
-	)
-	return err
+	}, opts...)
+	return s.client.PostMessageContext(ctx, channel, opts...)
 }
 
 // NotifyPRBypass sends a Slack notification when a PR was merged without
@@ -54,84 +56,12 @@ func (s *SlackNotifier) NotifyPRBypass(ctx context.Context, result *domain.PRCom
 		blocks = append(blocks, slack.NewContextBlock("footer", mrkdwn(s.messages.PRBypassFooterNote)))
 	}
 
-	err := s.post(ctx, s.channelFor(s.channels.PRBypass),
+	_, _, err := s.post(ctx, s.channelFor(s.channels.PRBypass),
 		fmt.Sprintf("Branch protection bypassed on %s", title), blocks)
 	if err != nil {
 		return fmt.Errorf("failed to post pr bypass notification for %s to slack: %w", title, err)
 	}
 	return nil
-}
-
-// NotifyOktaSync sends a Slack notification with Okta sync results.
-func (s *SlackNotifier) NotifyOktaSync(ctx context.Context, reports []*domain.SyncReport, githubOrg string) error {
-	if len(reports) == 0 {
-		return nil
-	}
-
-	var totalAdded, totalRemoved int
-	var changed, unchanged, errs, skippedExternal, skippedNoUsername []string
-	for _, report := range reports {
-		totalAdded += len(report.MembersAdded)
-		totalRemoved += len(report.MembersRemoved)
-
-		team := s.teamLink(githubOrg, report.GitHubTeam)
-		switch {
-		case report.HasChanges():
-			changed = append(changed, fmt.Sprintf("• %s (+%d, -%d)", team, len(report.MembersAdded), len(report.MembersRemoved)))
-		case !report.HasErrors():
-			unchanged = append(unchanged, "• "+team)
-		}
-		for _, err := range report.Errors {
-			errs = append(errs, fmt.Sprintf("• %s: %s", Escape(report.Rule), Escape(err)))
-		}
-		for _, m := range report.MembersSkippedExternal {
-			skippedExternal = append(skippedExternal, "• "+Escape(m))
-		}
-		for _, m := range report.MembersSkippedNoGHUsername {
-			skippedNoUsername = append(skippedNoUsername, "• "+Escape(m))
-		}
-	}
-
-	blocks := []slack.Block{
-		slack.NewHeaderBlock(slack.NewTextBlockObject(slack.PlainTextType, "Okta GitHub Team Sync Complete", false, false)),
-		slack.NewSectionBlock(nil, []*slack.TextBlockObject{
-			mrkdwn(fmt.Sprintf("*Teams Processed*\n%d", len(reports))),
-			mrkdwn(fmt.Sprintf("*Errors*\n%d", len(errs))),
-			mrkdwn(fmt.Sprintf("*Members Added*\n%d", totalAdded)),
-			mrkdwn(fmt.Sprintf("*Members Removed*\n%d", totalRemoved)),
-		}, nil),
-	}
-
-	for _, list := range []struct {
-		heading string
-		lines   []string
-	}{
-		{"*Teams With Changes*", changed},
-		{"*Teams With No Changes*", unchanged},
-		{"*Errors*", errs},
-		{"*Skipped: Not Organization Members*", skippedExternal},
-		{"*Skipped: No GitHub Username In Okta*", skippedNoUsername},
-	} {
-		if len(list.lines) > 0 {
-			blocks = append(blocks, slack.NewDividerBlock())
-			blocks = append(blocks, listSections(list.heading, list.lines)...)
-		}
-	}
-
-	err := s.post(ctx, s.channelFor(s.channels.OktaSync),
-		fmt.Sprintf("Okta sync: %d teams, +%d/-%d members, %d errors", len(reports), totalAdded, totalRemoved, len(errs)), blocks)
-	if err != nil {
-		return fmt.Errorf("failed to post okta sync notification to slack: %w", err)
-	}
-	return nil
-}
-
-// teamLink returns a mrkdwn link to a team.
-func (s *SlackNotifier) teamLink(org, slug string) string {
-	if slug == "" {
-		return "_unknown team_"
-	}
-	return link(fmt.Sprintf("%s/orgs/%s/teams/%s", s.githubWebURL, org, slug), slug)
 }
 
 // NotifyOrphanedUsers sends a Slack notification about organization members
@@ -156,7 +86,7 @@ func (s *SlackNotifier) NotifyOrphanedUsers(ctx context.Context, report *domain.
 	blocks = append(blocks, slack.NewContextBlock("context",
 		mrkdwn("_These users may need to be added to Okta groups or removed from the organization._")))
 
-	err := s.post(ctx, s.channelFor(s.channels.OrphanedUsers),
+	_, _, err := s.post(ctx, s.channelFor(s.channels.OrphanedUsers),
 		fmt.Sprintf("Orphaned GitHub users detected: %d users", len(users)), blocks)
 	if err != nil {
 		return fmt.Errorf("failed to post orphaned users notification to slack: %w", err)
@@ -198,7 +128,7 @@ func (s *SlackNotifier) NotifySecurityAlerts(ctx context.Context, report *domain
 	}
 	blocks = append(blocks, slack.NewContextBlock("context", mrkdwn(footer)))
 
-	err := s.post(ctx, s.channelFor(s.channels.SecurityAlerts),
+	_, _, err := s.post(ctx, s.channelFor(s.channels.SecurityAlerts),
 		fmt.Sprintf("Security alerts: %d open alerts across %d repos in %s", report.TotalAlerts, report.RepoCount(), githubOrg), blocks)
 	if err != nil {
 		return fmt.Errorf("failed to post security alerts notification to slack: %w", err)

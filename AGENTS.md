@@ -3,7 +3,7 @@
 ## Architecture Overview
 - **Deployment**: HTTP server (container, K8s, VM) or AWS Lambda; both serve the same router
 - **GitHub**: GitHub App (JWT + installation tokens); created by hand or with the github-app-setup-go installer
-- **Features**: Okta group sync, PR compliance monitoring, stale security alert reports, Slack notifications, a Slack slash command and setup page (all optional)
+- **Features**: Okta group sync with a member policy (prohibited SSH key types, profile names), PR compliance monitoring, stale security alert reports, Slack notifications, a Slack slash command and setup page (all optional)
 - **Entry points**:
   - `cmd/server/main.go` - HTTP server with graceful shutdown
   - `cmd/lambda/` - Lambda adapter: API Gateway REST API (1.0, converted to 2.0 in `rest.go`) and HTTP API (2.0) requests, EventBridge scheduled events, and its own async invocations for jobs started from Slack
@@ -17,6 +17,7 @@
   - `internal/github/webhooks/` - webhook signature validation and event parsing
   - `internal/okta/` - Okta API client: groups and members
   - `internal/teamsync/` - Okta group to GitHub team sync and orphaned user detection
+  - `internal/policy/` - member policy checks: SSH key types and sizes, GitHub profile names against Okta
   - `internal/notifiers/` - Slack messages
   - `internal/setup/` - GitHub App manifest and installer credential store
   - `internal/slackapp/` - Slack app manifest and `/slack/setup` (create from manifest, OAuth install, saves credentials where the installer does)
