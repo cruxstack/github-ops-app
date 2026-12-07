@@ -1454,6 +1454,364 @@
     ]
   },
   {
+    "name": "okta_sync_member_policy",
+    "description": "Members whose keys or profile names fail the member policy are kept out of synced teams and told how to fix it",
+    "event_type": "scheduled_event",
+    "event_payload": {
+      "action": "okta-sync"
+    },
+    "config_overrides": {
+      "APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "ed25519,rsa-2048",
+      "APP_MEMBER_POLICY_NAME": "last-name"
+    },
+    "expected_calls": [
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob/ssh_signing_keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice"
+      },
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/alice"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/users.lookupByEmail"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/chat.postMessage"
+      }
+    ],
+    "forbidden_calls": [
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/bob"
+      }
+    ],
+    "mock_responses": [
+      {
+        "service": "okta",
+        "method": "GET",
+        "path": "/api/v1/groups/00g1234567890abcdef/users",
+        "status_code": 200,
+        "body": "[{\"id\": \"00u1111111111111111\", \"status\": \"ACTIVE\", \"profile\": {\"login\": \"alice@example.com\", \"email\": \"alice@example.com\", \"firstName\": \"Alice\", \"lastName\": \"Smith\", \"githubUsername\": \"alice\"}}, {\"id\": \"00u2222222222222222\", \"status\": \"ACTIVE\", \"profile\": {\"login\": \"bob@example.com\", \"email\": \"bob@example.com\", \"firstName\": \"Robert\", \"lastName\": \"Jones\", \"githubUsername\": \"bob\"}}]",
+        "description": "engineering has alice and bob"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice/keys",
+        "status_code": 200,
+        "body": "[{\"id\": 1, \"key\": \"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDc7cjShRhUqsBKxtnyd1VNwo0JhzLzaI3x0fvTccuDfMYsyDlA98ItdA5oLLDZtJDgZShpPCanTmNnZzyjnM5DyMyaDpRgKoCKYQXSra/3XApfS62dOo6vjpUDAjv/fKJiD8i5KG9VOrN3jI/MlE1vZJdTPB3H9UO4ICvx4uJ88U+AX7dwF4yHNsEeE9d/8wfcHlPh79dXqo0FiO9FoymPCRjlyunXOg9OdwHtmK7bCT+8Z93AW0M0mnAmdBcV0ptqAElNxMP6areobBGuvDvRrwgjhCGicx96EF+4NmBcc3RmlNeN0Mnc7qsIUBqdIetTReAt/QNJna8JwBlxzTa+NSdfUVtIA9VX0/0viN+AfjpX3M0cYlvgPNvx28+MUir3hLv53Jl7THI8E5HJhITaf8C1nHVoYBv84u+tLq/DcrevJ2RBYVzslNAz0kvSqSEmC9I+wCiXHNWTMlGIeLuHl7HWjW0ioRzjAlgFamlV6kYj8ZXbRdDSJ7XJMKWjeMU=\"}]",
+        "description": "alice pushes with an allowed rsa-3072 key"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice/ssh_signing_keys",
+        "status_code": 200,
+        "body": "[]",
+        "description": "alice has no signing keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice",
+        "status_code": 200,
+        "body": "{\"login\": \"alice\", \"name\": \"Ali Smith\"}",
+        "description": "alice goes by Ali, and her last name matches okta"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob/keys",
+        "status_code": 200,
+        "body": "[]",
+        "description": "bob has no authentication keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob/ssh_signing_keys",
+        "status_code": 200,
+        "body": "[{\"id\": 2, \"key\": \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh8qhvM007ZvGnFtDBgYcv0/9zntxFiW6U/iruJ/Azl\", \"title\": \"laptop\"}]",
+        "description": "bob signs with a prohibited ed25519 key"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob",
+        "status_code": 200,
+        "body": "{\"login\": \"bob\", \"name\": \"bob\"}",
+        "description": "bob's profile has no last name"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/users.lookupByEmail",
+        "status_code": 200,
+        "body": "{\"ok\": true, \"user\": {\"id\": \"U0BOB\"}}",
+        "description": "bob's okta email finds him in slack"
+      },
+      {
+        "service": "github",
+        "method": "POST",
+        "path": "/app/installations/987654/access_tokens",
+        "status_code": 201,
+        "body": "{\"token\":\"ghs_mock_installation_token\",\"expires_at\":\"2099-12-31T23:59:59Z\"}",
+        "description": "github app installation token authentication"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering",
+        "status_code": 200,
+        "body": "{\"id\":1,\"name\":\"Engineering\",\"slug\":\"engineering\",\"description\":\"Engineering team\"}",
+        "description": "fetch engineering team details"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/members",
+        "status_code": 200,
+        "body": "[]",
+        "description": "engineering team has no existing members"
+      },
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/*",
+        "status_code": 200,
+        "body": "{\"state\":\"active\",\"role\":\"member\"}",
+        "description": "add user to engineering team"
+      },
+      {
+        "service": "okta",
+        "method": "POST",
+        "path": "/oauth2/v1/token",
+        "status_code": 200,
+        "body": "{\"token_type\":\"Bearer\",\"expires_in\":3600,\"access_token\":\"mock-access-token\",\"scope\":\"okta.groups.read okta.users.read\"}",
+        "description": "okta oauth 2.0 token authentication"
+      },
+      {
+        "service": "okta",
+        "method": "GET",
+        "path": "/api/v1/groups",
+        "status_code": 200,
+        "body": "[{\"id\": \"00g1234567890abcdef\", \"created\": \"2020-01-01T00:00:00.000Z\", \"lastUpdated\": \"2020-01-01T00:00:00.000Z\", \"lastMembershipUpdated\": \"2020-01-01T00:00:00.000Z\", \"objectClass\": [\"okta:user_group\"], \"type\": \"OKTA_GROUP\", \"profile\": {\"name\": \"Engineering\", \"description\": \"Engineering team\"}}]",
+        "description": "fetch all okta groups (returns engineering group)"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/chat.postMessage",
+        "status_code": 200,
+        "body": "{\"ok\":true,\"channel\":\"C01234TEST\",\"ts\":\"1234567890.123456\"}",
+        "description": "send sync report notification to slack"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/invitations",
+        "status_code": 200,
+        "body": "[]"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/teams",
+        "status_code": 200,
+        "body": "[]"
+      }
+    ]
+  },
+  {
+    "name": "okta_sync_member_policy_name_grace",
+    "description": "A member whose only problem is a profile name keeps their teams during the grace period, and is told the deadline",
+    "event_type": "scheduled_event",
+    "event_payload": {
+      "action": "okta-sync"
+    },
+    "config_overrides": {
+      "APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "ed25519,rsa-2048",
+      "APP_MEMBER_POLICY_NAME": "last-name",
+      "APP_MEMBER_POLICY_NAME_GRACE_DAYS": "14"
+    },
+    "expected_calls": [
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob"
+      },
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/alice"
+      },
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/bob"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/users.lookupByEmail"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/chat.postMessage"
+      }
+    ],
+    "mock_responses": [
+      {
+        "service": "okta",
+        "method": "GET",
+        "path": "/api/v1/groups/00g1234567890abcdef/users",
+        "status_code": 200,
+        "body": "[{\"id\": \"00u1111111111111111\", \"status\": \"ACTIVE\", \"profile\": {\"login\": \"alice@example.com\", \"email\": \"alice@example.com\", \"firstName\": \"Alice\", \"lastName\": \"Smith\", \"githubUsername\": \"alice\"}}, {\"id\": \"00u2222222222222222\", \"status\": \"ACTIVE\", \"profile\": {\"login\": \"bob@example.com\", \"email\": \"bob@example.com\", \"firstName\": \"Robert\", \"lastName\": \"Jones\", \"githubUsername\": \"bob\"}}]",
+        "description": "engineering has alice and bob"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice/keys",
+        "status_code": 200,
+        "body": "[{\"id\": 1, \"key\": \"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDc7cjShRhUqsBKxtnyd1VNwo0JhzLzaI3x0fvTccuDfMYsyDlA98ItdA5oLLDZtJDgZShpPCanTmNnZzyjnM5DyMyaDpRgKoCKYQXSra/3XApfS62dOo6vjpUDAjv/fKJiD8i5KG9VOrN3jI/MlE1vZJdTPB3H9UO4ICvx4uJ88U+AX7dwF4yHNsEeE9d/8wfcHlPh79dXqo0FiO9FoymPCRjlyunXOg9OdwHtmK7bCT+8Z93AW0M0mnAmdBcV0ptqAElNxMP6areobBGuvDvRrwgjhCGicx96EF+4NmBcc3RmlNeN0Mnc7qsIUBqdIetTReAt/QNJna8JwBlxzTa+NSdfUVtIA9VX0/0viN+AfjpX3M0cYlvgPNvx28+MUir3hLv53Jl7THI8E5HJhITaf8C1nHVoYBv84u+tLq/DcrevJ2RBYVzslNAz0kvSqSEmC9I+wCiXHNWTMlGIeLuHl7HWjW0ioRzjAlgFamlV6kYj8ZXbRdDSJ7XJMKWjeMU=\"}]",
+        "description": "alice pushes with an allowed rsa-3072 key"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice/ssh_signing_keys",
+        "status_code": 200,
+        "body": "[]",
+        "description": "alice has no signing keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/alice",
+        "status_code": 200,
+        "body": "{\"login\": \"alice\", \"name\": \"Ali Smith\"}",
+        "description": "alice goes by Ali, and her last name matches okta"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob/keys",
+        "status_code": 200,
+        "body": "[]",
+        "description": "bob has no authentication keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob/ssh_signing_keys",
+        "status_code": 200,
+        "body": "[]",
+        "description": "bob has no signing keys"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/users/bob",
+        "status_code": 200,
+        "body": "{\"login\": \"bob\", \"name\": \"bob\"}",
+        "description": "bob's profile has no last name"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/users.lookupByEmail",
+        "status_code": 200,
+        "body": "{\"ok\": true, \"user\": {\"id\": \"U0BOB\"}}",
+        "description": "bob's okta email finds him in slack"
+      },
+      {
+        "service": "github",
+        "method": "POST",
+        "path": "/app/installations/987654/access_tokens",
+        "status_code": 201,
+        "body": "{\"token\":\"ghs_mock_installation_token\",\"expires_at\":\"2099-12-31T23:59:59Z\"}",
+        "description": "github app installation token authentication"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering",
+        "status_code": 200,
+        "body": "{\"id\":1,\"name\":\"Engineering\",\"slug\":\"engineering\",\"description\":\"Engineering team\"}",
+        "description": "fetch engineering team details"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/members",
+        "status_code": 200,
+        "body": "[]",
+        "description": "engineering team has no existing members"
+      },
+      {
+        "service": "github",
+        "method": "PUT",
+        "path": "/orgs/acme-ghorg/teams/engineering/memberships/*",
+        "status_code": 200,
+        "body": "{\"state\":\"active\",\"role\":\"member\"}",
+        "description": "add user to engineering team"
+      },
+      {
+        "service": "okta",
+        "method": "POST",
+        "path": "/oauth2/v1/token",
+        "status_code": 200,
+        "body": "{\"token_type\":\"Bearer\",\"expires_in\":3600,\"access_token\":\"mock-access-token\",\"scope\":\"okta.groups.read okta.users.read\"}",
+        "description": "okta oauth 2.0 token authentication"
+      },
+      {
+        "service": "okta",
+        "method": "GET",
+        "path": "/api/v1/groups",
+        "status_code": 200,
+        "body": "[{\"id\": \"00g1234567890abcdef\", \"created\": \"2020-01-01T00:00:00.000Z\", \"lastUpdated\": \"2020-01-01T00:00:00.000Z\", \"lastMembershipUpdated\": \"2020-01-01T00:00:00.000Z\", \"objectClass\": [\"okta:user_group\"], \"type\": \"OKTA_GROUP\", \"profile\": {\"name\": \"Engineering\", \"description\": \"Engineering team\"}}]",
+        "description": "fetch all okta groups (returns engineering group)"
+      },
+      {
+        "service": "slack",
+        "method": "POST",
+        "path": "/chat.postMessage",
+        "status_code": 200,
+        "body": "{\"ok\":true,\"channel\":\"C01234TEST\",\"ts\":\"1234567890.123456\"}",
+        "description": "send sync report notification to slack"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/invitations",
+        "status_code": 200,
+        "body": "[]"
+      },
+      {
+        "service": "github",
+        "method": "GET",
+        "path": "/orgs/acme-ghorg/teams/engineering/teams",
+        "status_code": 200,
+        "body": "[]"
+      }
+    ]
+  },
+  {
     "name": "pr_webhook_required_checks",
     "description": "Required checks that passed as a commit status, a successful check run, or a skipped or neutral check run make a merged PR compliant",
     "event_type": "webhook",

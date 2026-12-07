@@ -153,6 +153,12 @@ such as `nickName`, work too.
 Values are trimmed, and a leading `@` is removed. A value that isn't a valid
 GitHub username is skipped and reported, with the user's email.
 
+A [member policy](../README.md#member-policy) that checks names compares
+GitHub profile names with the standard `firstName`, `lastName`, and
+`nickName` attributes, and finds members in Slack by `email`. Its
+`full-name` mode accepts the nickname as a first name, so use `last-name`
+when `nickName` holds GitHub usernames.
+
 ## Step 9: Prepare Okta Groups
 
 Ensure your Okta groups follow a naming convention that can be matched by sync

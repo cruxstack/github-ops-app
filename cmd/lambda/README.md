@@ -59,14 +59,18 @@ parameter ARNs, so they don't appear in the function's configuration.
 
 Some features need more of the role:
 
-| Feature                    | Permission                                            |
-| -------------------------- | ----------------------------------------------------- |
-| Slash command              | `lambda:InvokeFunction` on the function itself        |
-| `APP_REPORT_REPEAT=daily`  | `ssm:GetParameter`, `ssm:PutParameter` on the prefix  |
-| Installer or Slack setup   | `ssm:PutParameter` on `AWS_SSM_PARAMETER_PREFIX`      |
+| Feature                                 | Permission                                           |
+| --------------------------------------- | ---------------------------------------------------- |
+| Slash command                           | `lambda:InvokeFunction` on the function itself       |
+| `APP_REPORT_REPEAT=daily`               | `ssm:GetParameter`, `ssm:PutParameter` on the prefix |
+| `APP_MEMBER_POLICY_NOTIFY_MEMBERS=true` | `ssm:GetParameter`, `ssm:PutParameter` on the prefix |
+| `APP_MEMBER_POLICY_NAME_GRACE_DAYS`     | `ssm:GetParameter`, `ssm:PutParameter` on the prefix |
+| Installer or Slack setup                | `ssm:PutParameter` on `AWS_SSM_PARAMETER_PREFIX`     |
 
-Daily reports need `APP_STATE_SSM_PREFIX`, such as `/github-ops-app/state/`,
-since memory doesn't last between invocations.
+Daily reports, member policy notices, and a name grace period need
+`APP_STATE_SSM_PREFIX`, such as `/github-ops-app/state/`, since memory doesn't
+last between invocations: they remember what was posted, who was told, and
+since when each profile name has failed.
 
 ### API Gateway
 
@@ -150,6 +154,7 @@ install loads the token; redeploy afterwards so every instance does.
   list every problem.
 - **`404` on every route**: `APP_BASE_PATH` doesn't match the path prefix:
   an HTTP API's named stage, or the REST API's resource prefix.
-- **Timeouts**: raise the timeout; a sync of many large groups takes minutes.
+- **Timeouts**: raise the timeout; a sync of many large groups takes minutes,
+  and a member policy adds requests for each member's keys and profile.
 - **The slash command answers but nothing runs**: the role can't invoke the
   function; the logs show the failed dispatch.

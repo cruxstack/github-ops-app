@@ -224,8 +224,12 @@ func (a *App) RunJob(ctx context.Context, job Job) error {
 			reply = fmt.Sprintf("An Okta sync was already running, so another will run when it finishes. Its report will be posted in %s.",
 				a.channelMention(job.Action))
 		default:
-			reply = fmt.Sprintf("Okta sync finished: %d team(s), %d member(s) added, %d removed, %d team(s) with errors. The report is in %s.",
-				s.teams, s.added, s.removed, s.failed, a.channelMention(job.Action))
+			reply = fmt.Sprintf("Okta sync finished: %d team(s), %d member(s) added, %d removed, %d team(s) with errors",
+				s.teams, s.added, s.removed, s.failed)
+			if s.nonCompliant > 0 {
+				reply += fmt.Sprintf(", %d member(s) out of compliance", s.nonCompliant)
+			}
+			reply += fmt.Sprintf(". The report is in %s.", a.channelMention(job.Action))
 		}
 	case ActionSecurityAlerts:
 		var alerts *domain.SecurityAlertsReport

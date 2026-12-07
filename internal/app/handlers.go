@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cruxstack/github-ops-app/internal/domain"
 	"github.com/cruxstack/github-ops-app/internal/github/webhooks"
+	"github.com/cruxstack/github-ops-app/internal/policy"
 	"github.com/cruxstack/github-ops-app/internal/teamsync"
 )
 
@@ -244,6 +246,8 @@ type syncSummary struct {
 	// to run after it
 	queued                        bool
 	teams, added, removed, failed int
+	// nonCompliant counts the members who fail the member policy
+	nonCompliant int
 }
 
 // runOktaSync syncs Okta groups to GitHub teams. A sync requested while
@@ -298,14 +302,32 @@ func (a *App) takePendingSync() (requested, ok bool) {
 }
 
 func (a *App) oktaSyncOnce(ctx context.Context, requested bool) (syncSummary, error) {
-	syncer := teamsync.NewSyncer(a.okta, a.github, a.cfg.Okta.SyncRules, a.cfg.Okta.SyncSafetyThreshold, a.logger)
+	memberPolicy := a.cfg.MemberPolicy.MemberPolicy
+	opts := []teamsync.Option{teamsync.WithMemberPolicy(policy.NewChecker(a.github, memberPolicy), memberPolicy)}
+	var nameSince map[string]time.Time
+	var nameSinceErr error
+	if memberPolicy.HasNameGrace() {
+		// without the record, no one's grace period ends
+		nameSince, nameSinceErr = a.nameFailingSince(ctx)
+		opts = append(opts, teamsync.WithNameGrace(nameSince))
+	}
+	syncer := teamsync.NewSyncer(a.okta, a.github, a.cfg.Okta.SyncRules, a.cfg.Okta.SyncSafetyThreshold, a.logger, opts...)
 	result, syncErr := syncer.Sync(ctx)
 	if result == nil {
 		return syncSummary{}, fmt.Errorf("okta sync failed: %w", syncErr)
 	}
+	if nameSinceErr != nil {
+		result.PolicyErrors = append(result.PolicyErrors, nameSinceErr.Error()+"; no one was kept out of teams for their profile name")
+	}
 	a.setManagedTeams(result)
 
-	summary := syncSummary{teams: len(result.Reports)}
+	summary := syncSummary{teams: len(result.Reports), nonCompliant: len(result.NonCompliant)}
+	inNameGrace := 0
+	for _, m := range result.NonCompliant {
+		if m.InNameGrace() {
+			inNameGrace++
+		}
+	}
 	for _, r := range result.Reports {
 		summary.added += len(r.MembersAdded)
 		summary.removed += len(r.MembersRemoved)
@@ -317,6 +339,7 @@ func (a *App) oktaSyncOnce(ctx context.Context, requested bool) (syncSummary, er
 			"removed", r.MembersRemoved,
 			"skipped_external", r.MembersSkippedExternal,
 			"skipped_no_github_username", len(r.MembersSkippedNoGHUsername),
+			"non_compliant", r.MembersNonCompliant,
 		}
 		if r.HasErrors() {
 			summary.failed++
@@ -325,25 +348,33 @@ func (a *App) oktaSyncOnce(ctx context.Context, requested bool) (syncSummary, er
 			a.logger.InfoContext(ctx, "okta group synced", attrs...)
 		}
 	}
+	for _, e := range result.PolicyErrors {
+		a.logger.WarnContext(ctx, "failed to check member against the member policy", "error", e)
+	}
 	a.logger.InfoContext(ctx, "okta sync completed",
 		"teams", summary.teams,
 		"teams_with_errors", summary.failed,
 		"members_added", summary.added,
-		"members_removed", summary.removed)
+		"members_removed", summary.removed,
+		"members_non_compliant", summary.nonCompliant,
+		"members_in_name_grace", inNameGrace,
+		"member_policy_errors", len(result.PolicyErrors))
 
 	a.postReport(ctx, report{
 		key:         reportOktaSync,
-		fingerprint: oktaSyncFingerprint(result.Reports),
+		fingerprint: oktaSyncFingerprint(result),
 		empty:       len(result.Reports) == 0,
 		changed:     summary.added+summary.removed > 0,
 		requested:   requested,
 		send: func(ctx context.Context) error {
-			return a.notifier.NotifyOktaSync(ctx, result.Reports, a.cfg.GitHub.Org)
+			return a.notifier.NotifyOktaSync(ctx, result, a.cfg.GitHub.Org)
 		},
 	})
 	if syncErr != nil {
 		return summary, fmt.Errorf("okta sync failed: %w", syncErr)
 	}
+	a.saveNameFailingSince(ctx, nameSince, result.NameFailingSince)
+	a.notifyMembers(ctx, result)
 
 	if a.cfg.Okta.OrphanedUserNotifications {
 		a.reportOrphanedUsers(ctx, syncer, result, requested)
@@ -436,7 +467,7 @@ func (a *App) runSlackTest(ctx context.Context) error {
 		{"pr bypass", func() error {
 			return a.notifier.NotifyPRBypass(ctx, samplePRComplianceResult(), "acme-corp/demo-repo")
 		}},
-		{"okta sync", func() error { return a.notifier.NotifyOktaSync(ctx, sampleOktaSyncReports(), "acme-corp") }},
+		{"okta sync", func() error { return a.notifier.NotifyOktaSync(ctx, sampleOktaSyncResult(), "acme-corp") }},
 		{"orphaned users", func() error { return a.notifier.NotifyOrphanedUsers(ctx, sampleOrphanedUsersReport()) }},
 		{"security alerts", func() error {
 			return a.notifier.NotifySecurityAlerts(ctx, sampleSecurityAlertsReport(), "acme-corp")

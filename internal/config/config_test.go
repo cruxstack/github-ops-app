@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+
+	"github.com/cruxstack/github-ops-app/internal/domain"
 )
 
 const testPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----"
@@ -201,6 +205,25 @@ func TestLoad_Errors(t *testing.T) {
 		{"state both", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_STATE_SSM_PREFIX": "/s/", "APP_STATE_FILE": "s.json"}), "mutually exclusive"},
 		{"state file in lambda", with(map[string]string{"APP_REPORT_REPEAT": "daily", "APP_STATE_FILE": "s.json", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "does not persist in lambda"},
 		{"no state in lambda", with(map[string]string{"APP_REPORT_REPEAT": "daily", "AWS_LAMBDA_FUNCTION_NAME": "fn"}), "APP_STATE_SSM_PREFIX is required in lambda"},
+		{"member policy without okta", with(map[string]string{"APP_MEMBER_POLICY_NAME": "present"}), "require okta sync"},
+		{"unknown key type", withOkta(map[string]string{"APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "ed25519,ssh-rsa"}), `unknown key type "ssh-rsa"`},
+		{"unsized key type", withOkta(map[string]string{"APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "ed25519-256"}), "have no size"},
+		{"empty key types", withOkta(map[string]string{"APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": " , "}), "list is empty"},
+		{"name requirement", withOkta(map[string]string{"APP_MEMBER_POLICY_NAME": "first-name"}), "APP_MEMBER_POLICY_NAME"},
+		{"enforce without a policy", withOkta(map[string]string{"APP_MEMBER_POLICY_ENFORCE": "false"}), "APP_MEMBER_POLICY_ENFORCE requires"},
+		{"policy footer without a policy", withOkta(map[string]string{"APP_SLACK_FOOTER_NOTE_MEMBER_POLICY": "help"}), "APP_SLACK_FOOTER_NOTE_MEMBER_POLICY requires"},
+		{"notify members without slack", withOkta(map[string]string{"APP_MEMBER_POLICY_NAME": "present", "APP_MEMBER_POLICY_NOTIFY_MEMBERS": "true"}), "requires APP_SLACK_TOKEN"},
+		{"member notices in lambda without state", withOkta(map[string]string{
+			"APP_MEMBER_POLICY_NAME": "present", "APP_SLACK_TOKEN": "xoxb", "APP_SLACK_CHANNEL": "C1", "AWS_LAMBDA_FUNCTION_NAME": "fn",
+		}), "APP_STATE_SSM_PREFIX is required in lambda when the member policy notifies members"},
+		{"name grace in lambda without state", withOkta(map[string]string{
+			"APP_MEMBER_POLICY_NAME": "present", "APP_MEMBER_POLICY_NAME_GRACE_DAYS": "7", "AWS_LAMBDA_FUNCTION_NAME": "fn",
+		}), "APP_STATE_SSM_PREFIX is required in lambda when the member policy has a name grace period"},
+		{"name grace days", withOkta(map[string]string{"APP_MEMBER_POLICY_NAME": "present", "APP_MEMBER_POLICY_NAME_GRACE_DAYS": "a week"}), "not a non-negative integer"},
+		{"name grace without a name requirement", withOkta(map[string]string{"APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "dsa", "APP_MEMBER_POLICY_NAME_GRACE_DAYS": "0"}), "APP_MEMBER_POLICY_NAME_GRACE_DAYS requires APP_MEMBER_POLICY_NAME"},
+		{"name grace without enforcement", withOkta(map[string]string{
+			"APP_MEMBER_POLICY_NAME": "present", "APP_MEMBER_POLICY_ENFORCE": "false", "APP_MEMBER_POLICY_NAME_GRACE_DAYS": "7",
+		}), "APP_MEMBER_POLICY_NAME_GRACE_DAYS requires APP_MEMBER_POLICY_ENFORCE=true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -440,6 +463,91 @@ func TestWebURLFromAPI(t *testing.T) {
 		if got := webURLFromAPI(api); got != want {
 			t.Errorf("webURLFromAPI(%q) = %q, want %q", api, got, want)
 		}
+	}
+}
+
+func TestLoad_MemberPolicy(t *testing.T) {
+	okta := map[string]string{
+		"APP_OKTA_DOMAIN":      "acme.okta.com",
+		"APP_OKTA_CLIENT_ID":   "client",
+		"APP_OKTA_PRIVATE_KEY": testPEM,
+		"APP_OKTA_SYNC_RULES":  `[{"okta_group_name":"eng"}]`,
+	}
+	withOkta := func(overrides map[string]string) map[string]string {
+		m := with(okta)
+		maps.Copy(m, overrides)
+		return m
+	}
+
+	cfg, err := load(t, withOkta(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MemberPolicy.Enabled() || cfg.MemberPolicy.NotifyMembers {
+		t.Errorf("member policy = %+v, want none by default", cfg.MemberPolicy)
+	}
+
+	cfg, err = load(t, withOkta(map[string]string{
+		"APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "ED25519, rsa-2048",
+		"APP_MEMBER_POLICY_NAME":                 "Last-Name",
+		"APP_SLACK_TOKEN":                        "xoxb",
+		"APP_SLACK_CHANNEL":                      "C1",
+		"APP_SLACK_FOOTER_NOTE_MEMBER_POLICY":    "Ask in <#C0HELP>",
+		"APP_STATE_FILE":                         "state.json",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.MemberPolicy
+	want := []domain.KeyRule{{Type: domain.KeyTypeEd25519}, {Type: domain.KeyTypeRSA, MaxBits: 2048}}
+	if !slices.Equal(p.ProhibitedKeys, want) || p.Name != domain.NameLastName || !p.Enforce || !p.NotifyMembers {
+		t.Errorf("member policy = %+v, want it enforced, with notices", p)
+	}
+	if cfg.Slack.MemberPolicyFooterNote != "Ask in <#C0HELP>" || cfg.Reports.StateFile != "state.json" {
+		t.Errorf("footer %q, state file %q; state is allowed for member notices without daily reports",
+			cfg.Slack.MemberPolicyFooterNote, cfg.Reports.StateFile)
+	}
+
+	cfg, err = load(t, withOkta(map[string]string{
+		"APP_MEMBER_POLICY_NAME":           "present",
+		"APP_MEMBER_POLICY_ENFORCE":        "false",
+		"APP_MEMBER_POLICY_NOTIFY_MEMBERS": "false",
+		"APP_SLACK_TOKEN":                  "xoxb",
+		"APP_SLACK_CHANNEL":                "C1",
+		"AWS_LAMBDA_FUNCTION_NAME":         "fn",
+	}))
+	if err != nil {
+		t.Fatalf("report-only policy without notices needs no state in lambda: %v", err)
+	}
+	if cfg.MemberPolicy.Enforce || cfg.MemberPolicy.NotifyMembers {
+		t.Errorf("member policy = %+v, want it reported only, without notices", cfg.MemberPolicy)
+	}
+
+	// without slack, notices are off unless asked for
+	cfg, err = load(t, withOkta(map[string]string{"APP_MEMBER_POLICY_NAME": "off", "APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES": "dsa"}))
+	if err != nil || cfg.MemberPolicy.NotifyMembers || cfg.MemberPolicy.Name != "" {
+		t.Errorf("member policy = %+v, %v", cfg.MemberPolicy, err)
+	}
+	raw, _ := json.Marshal(cfg.Redacted())
+	if !strings.Contains(string(raw), `"member_policy_prohibited_key_types":["dsa"]`) {
+		t.Errorf("redacted config lacks the member policy: %s", raw)
+	}
+
+	// a name grace period keeps state, even without notices
+	cfg, err = load(t, withOkta(map[string]string{
+		"APP_MEMBER_POLICY_NAME":            "last-name",
+		"APP_MEMBER_POLICY_NAME_GRACE_DAYS": "14",
+		"APP_STATE_SSM_PREFIX":              "/github-ops-app/state/",
+		"AWS_LAMBDA_FUNCTION_NAME":          "fn",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cfg.MemberPolicy; p.NameGraceDays != 14 || !p.HasNameGrace() || p.NotifyMembers || !p.KeepsState() {
+		t.Errorf("member policy = %+v, want a 14 day name grace period that keeps state", p)
+	}
+	if raw, _ := json.Marshal(cfg.Redacted()); !strings.Contains(string(raw), `"member_policy_name_grace_days":14`) {
+		t.Errorf("redacted config lacks the name grace period: %s", raw)
 	}
 }
 

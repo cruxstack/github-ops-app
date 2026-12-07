@@ -41,4 +41,5 @@ var (
 	ErrGroupNotFound       = newKindError(ErrAPI, "okta group not found")
 	ErrTeamNotFound        = newKindError(ErrAPI, "github team not found")
 	ErrInstallationMissing = newKindError(ErrConfig, "github app is not installed on the organization")
+	ErrRecipientNotFound   = newKindError(ErrAPI, "notification recipient not found")
 )

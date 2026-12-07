@@ -15,6 +15,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/okta/okta-sdk-golang/v8 v8.0.0
 	github.com/slack-go/slack v0.35.0
+	golang.org/x/text v0.44.0
 )
 
 require (

@@ -19,9 +19,10 @@ const (
 )
 
 // BotScopes are the OAuth scopes the app asks for when it is installed:
-// posting messages, also to public channels it hasn't joined, and the slash
-// command.
-var BotScopes = []string{"chat:write", "chat:write.public", "commands"}
+// posting messages, also to public channels it hasn't joined, the slash
+// command, and finding members by email, to send those who fail the member
+// policy a direct message.
+var BotScopes = []string{"chat:write", "chat:write.public", "commands", "users:read", "users:read.email"}
 
 // Manifest returns the Slack app manifest for a deployment whose external
 // URL, including its base path, is baseURL.
@@ -36,6 +37,13 @@ func Manifest(name, command, baseURL string) json.RawMessage {
 		},
 		"features": map[string]any{
 			"bot_user": map[string]any{"display_name": name, "always_online": false},
+			// direct messages appear in the app's messages tab, which
+			// members can read but not reply in
+			"app_home": map[string]any{
+				"home_tab_enabled":               false,
+				"messages_tab_enabled":           true,
+				"messages_tab_read_only_enabled": true,
+			},
 			"slash_commands": []any{map[string]any{
 				"command":       command,
 				"url":           base + PathCommands,

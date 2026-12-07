@@ -34,30 +34,63 @@ func samplePRComplianceResult() *domain.PRComplianceResult {
 	}
 }
 
-// sampleOktaSyncReports returns sample data for the slack-test action.
-func sampleOktaSyncReports() []*domain.SyncReport {
-	return []*domain.SyncReport{
-		{
-			Rule:           "engineering-team",
-			OktaGroup:      "Engineering",
-			GitHubTeam:     "engineering",
-			MembersAdded:   []string{"alice", "bob"},
-			MembersRemoved: []string{"charlie"},
+// sampleOktaSyncResult returns sample data for the slack-test action.
+func sampleOktaSyncResult() *domain.SyncResult {
+	return &domain.SyncResult{
+		Reports: []*domain.SyncReport{
+			{
+				Rule:           "engineering-team",
+				OktaGroup:      "Engineering",
+				GitHubTeam:     "engineering",
+				MembersAdded:   []string{"alice", "bob"},
+				MembersRemoved: []string{"charlie"},
+			},
+			{
+				Rule:       "platform-team",
+				OktaGroup:  "Platform",
+				GitHubTeam: "platform",
+				// no changes
+			},
+			{
+				Rule:                       "security-team",
+				OktaGroup:                  "Security",
+				GitHubTeam:                 "security",
+				MembersAdded:               []string{"dave"},
+				MembersSkippedExternal:     []string{"external-contractor"},
+				MembersSkippedNoGHUsername: []string{"new-hire@example.com"},
+				MembersNonCompliant:        []string{"erin", "gina"},
+				Errors:                     []string{"failed to add 'frank' to team 'security': 422 Validation Failed"},
+			},
 		},
-		{
-			Rule:       "platform-team",
-			OktaGroup:  "Platform",
-			GitHubTeam: "platform",
-			// no changes
+		Policy: domain.MemberPolicy{
+			ProhibitedKeys: []domain.KeyRule{{Type: domain.KeyTypeRSA, MaxBits: 2048}},
+			Name:           domain.NameLastName,
+			Enforce:        true,
+			NameGraceDays:  14,
 		},
-		{
-			Rule:                       "security-team",
-			OktaGroup:                  "Security",
-			GitHubTeam:                 "security",
-			MembersAdded:               []string{"dave"},
-			MembersSkippedExternal:     []string{"external-contractor"},
-			MembersSkippedNoGHUsername: []string{"new-hire@example.com"},
-			Errors:                     []string{"failed to fetch group members: rate limited"},
+		NonCompliant: []*domain.NonCompliantMember{
+			{
+				Login: "erin",
+				Email: "erin@example.com",
+				Violations: []domain.PolicyViolation{
+					{
+						Kind:           domain.ViolationProhibitedKey,
+						KeyKind:        domain.KeyKindAuthentication,
+						KeyType:        "rsa-2048",
+						KeyFingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+					},
+					{Kind: domain.ViolationName, NameProblem: domain.NameIncomplete, Name: "erin"},
+				},
+				Teams:   []string{"security"},
+				KeptOut: true,
+			},
+			{
+				Login:        "gina",
+				Email:        "gina@example.com",
+				Violations:   []domain.PolicyViolation{{Kind: domain.ViolationName, NameProblem: domain.NameNoLastName, Name: "Gina R", Expected: "Rivera"}},
+				Teams:        []string{"security"},
+				NameDeadline: time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 10),
+			},
 		},
 	}
 }

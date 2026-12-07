@@ -226,14 +226,32 @@ func TestReports_Fingerprints(t *testing.T) {
 		t.Error("different alerts have the same fingerprint")
 	}
 
-	sync := func(errText string, skipped ...string) []*domain.SyncReport {
-		return []*domain.SyncReport{{Rule: "r", OktaGroup: "g", GitHubTeam: "t", Errors: []string{errText}, MembersSkippedExternal: skipped}}
+	sync := func(errText string, skipped ...string) *domain.SyncResult {
+		return &domain.SyncResult{Reports: []*domain.SyncReport{{Rule: "r", OktaGroup: "g", GitHubTeam: "t", Errors: []string{errText}, MembersSkippedExternal: skipped}}}
 	}
 	if oktaSyncFingerprint(sync("timeout")) != oktaSyncFingerprint(sync("502 bad gateway")) {
 		t.Error("error text changed the fingerprint")
 	}
 	if oktaSyncFingerprint(sync("x")) == oktaSyncFingerprint(sync("x", "bob")) {
 		t.Error("a skipped member didn't change the fingerprint")
+	}
+	failing := func(violations ...domain.PolicyViolation) *domain.SyncResult {
+		r := sync("x")
+		r.NonCompliant = []*domain.NonCompliantMember{{Login: "Bob", Violations: violations}}
+		return r
+	}
+	noName := domain.PolicyViolation{Kind: domain.ViolationName, NameProblem: domain.NameMissing}
+	key := domain.PolicyViolation{Kind: domain.ViolationProhibitedKey, KeyKind: domain.KeyKindAuthentication, KeyFingerprint: "SHA256:a"}
+	if oktaSyncFingerprint(sync("x")) == oktaSyncFingerprint(failing(noName)) {
+		t.Error("a member who fails the policy didn't change the fingerprint")
+	}
+	if oktaSyncFingerprint(failing(noName)) == oktaSyncFingerprint(failing(noName, key)) {
+		t.Error("a new violation didn't change the fingerprint")
+	}
+	withErrors := sync("x")
+	withErrors.PolicyErrors = []string{"timeout"}
+	if oktaSyncFingerprint(sync("x")) == oktaSyncFingerprint(withErrors) {
+		t.Error("members who could not be checked didn't change the fingerprint")
 	}
 
 	if orphanedUsersFingerprint([]string{"Bob", "alice"}) != orphanedUsersFingerprint([]string{"alice", "bob"}) {

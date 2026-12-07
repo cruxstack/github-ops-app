@@ -9,6 +9,10 @@ AWS Lambda function.
 
 - **Okta group sync** - Sync Okta group members to GitHub teams, by group name
   or name pattern
+- **Member policy** - Keep members out of synced teams while their SSH keys
+  are of a prohibited type, such as `ed25519` or `rsa-2048`, or their GitHub
+  profile lacks their first and last name, and tell each one in Slack how to
+  fix it
 - **Orphaned user detection** - Report organization members in no synced team
 - **Automatic reconciliation** - Sync again when someone changes a team outside
   Okta
@@ -21,7 +25,8 @@ AWS Lambda function.
   with one click, using
   [github-app-setup-go](https://github.com/cruxstack/github-app-setup-go),
   and add its icon
-- **Slack notifications** - Reports for each feature, in per-feature channels
+- **Slack notifications** - Reports for each feature, in per-feature channels,
+  with the sync report's details in a thread so its errors stand out
 - **Slack app setup** - Optionally create and install the Slack app from a
   setup page, with its slash command and icon
 - **Slack slash command** - Let allowed users resync Okta groups or post the
@@ -168,6 +173,18 @@ private key, and rules.
 | `APP_OKTA_SYNC_SAFETY_THRESHOLD`       | Max share of a team to remove (default: `0.5`)       |
 | `APP_OKTA_ORPHANED_USER_NOTIFICATIONS` | Report orphaned users (default: `true`)              |
 
+### Member Policy (optional)
+
+Requires Okta sync, which enforces it. See [Member Policy](#member-policy).
+
+| Variable                                 | Description                                                    |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| `APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES` | SSH key types members may not have, such as `ed25519,rsa-2048` |
+| `APP_MEMBER_POLICY_NAME`                 | `off` (default), `present`, `last-name`, or `full-name`        |
+| `APP_MEMBER_POLICY_NAME_GRACE_DAYS`      | Days members keep their teams to fix their name (`0`)          |
+| `APP_MEMBER_POLICY_ENFORCE`              | `false` to report members without removing them (`true`)       |
+| `APP_MEMBER_POLICY_NOTIFY_MEMBERS`       | `false` to not send them Slack direct messages (`true`)        |
+
 ### PR Compliance (optional)
 
 | Variable                    | Description                                                 |
@@ -193,20 +210,21 @@ have no severity and count as high.
 The token and channel are required together. The signing secret turns on the
 slash command, whose actions only the allowed users may run.
 
-| Variable                            | Description                                     |
-| ----------------------------------- | ----------------------------------------------- |
-| `APP_SLACK_TOKEN`                   | Bot token (`xoxb-...`)                          |
-| `APP_SLACK_CHANNEL`                 | Default channel ID                              |
-| `APP_SLACK_CHANNEL_PR_BYPASS`       | Channel for PR bypass reports                   |
-| `APP_SLACK_CHANNEL_OKTA_SYNC`       | Channel for sync reports                        |
-| `APP_SLACK_CHANNEL_ORPHANED_USERS`  | Channel for orphaned user reports               |
-| `APP_SLACK_CHANNEL_SECURITY_ALERTS` | Channel for security alert reports              |
-| `APP_SLACK_FOOTER_NOTE_PR_BYPASS`   | Footer for PR bypass reports, in mrkdwn         |
-| `APP_SLACK_SIGNING_SECRET`          | Signing secret; turns on the slash command      |
-| `APP_SLACK_COMMAND_ALLOWED_USERS`   | Slack user IDs that may run its actions         |
-| `APP_SLACK_COMMAND`                 | Slash command (default: `/github-ops`)          |
-| `APP_SLACK_APP_NAME`                | App name the setup gives it (`GitHub Ops`)      |
-| `APP_SLACK_SETUP_ENABLED`           | `true` to serve `/slack/setup`                  |
+| Variable                              | Description                                  |
+| ------------------------------------- | -------------------------------------------- |
+| `APP_SLACK_TOKEN`                     | Bot token (`xoxb-...`)                       |
+| `APP_SLACK_CHANNEL`                   | Default channel ID                           |
+| `APP_SLACK_CHANNEL_PR_BYPASS`         | Channel for PR bypass reports                |
+| `APP_SLACK_CHANNEL_OKTA_SYNC`         | Channel for sync reports                     |
+| `APP_SLACK_CHANNEL_ORPHANED_USERS`    | Channel for orphaned user reports            |
+| `APP_SLACK_CHANNEL_SECURITY_ALERTS`   | Channel for security alert reports           |
+| `APP_SLACK_FOOTER_NOTE_PR_BYPASS`     | Footer for PR bypass reports, in mrkdwn      |
+| `APP_SLACK_FOOTER_NOTE_MEMBER_POLICY` | Footer for member policy messages, in mrkdwn |
+| `APP_SLACK_SIGNING_SECRET`            | Signing secret; turns on the slash command   |
+| `APP_SLACK_COMMAND_ALLOWED_USERS`     | Slack user IDs that may run its actions      |
+| `APP_SLACK_COMMAND`                   | Slash command (default: `/github-ops`)       |
+| `APP_SLACK_APP_NAME`                  | App name the setup gives it (`GitHub Ops`)   |
+| `APP_SLACK_SETUP_ENABLED`             | `true` to serve `/slack/setup`               |
 
 The setup page creates the Slack app from a manifest, installs it, and saves
 the token and signing secret where the GitHub App installer saves its
@@ -224,10 +242,13 @@ set. See [Slack Setup](docs/slack-setup.md#option-a-setup-page).
 | `APP_STATE_SSM_PREFIX`  | SSM path for report state, such as `/github-ops/state/`  |
 | `APP_STATE_FILE`        | Or a file for report state (server only)                 |
 
-With `daily`, the app remembers what each report last posted. In Lambda it
-needs `APP_STATE_SSM_PREFIX`, and the role needs `ssm:GetParameter` and
-`ssm:PutParameter` on it; the server keeps it in memory unless a state file or
-prefix is set. See [Reports](#reports).
+With `daily`, the app remembers what each report last posted. With member
+policy messages, it remembers which members it has told, and with a name grace
+period, when each member's began. In Lambda any of them needs
+`APP_STATE_SSM_PREFIX`, and the role needs `ssm:GetParameter` and
+`ssm:PutParameter` on it; the server keeps them in memory unless a state file
+or prefix is set, so a restart begins grace periods again. See
+[Reports](#reports).
 
 ### Service
 
@@ -324,8 +345,15 @@ ignored.
    webhook from a person, not a bot, about a team a rule manages
 2. **Fetch**: read the Okta groups each rule matches, with their members
 3. **Map**: derive each group's GitHub team, creating it if allowed
-4. **Sync**: add and remove team members to match the group
-5. **Report**: post the changes, errors, and orphaned users to Slack
+4. **Check**: with a [member policy](#member-policy), check each member's
+   GitHub account, and leave out those who fail it
+5. **Sync**: add and remove team members to match the group
+6. **Report**: post the changes, errors, and orphaned users to Slack
+
+The sync report keeps its message short: totals, the teams that changed, and
+any errors, in a code block. A reply in its thread has the details: who was
+added and removed, who fails the member policy, the unchanged teams, and the
+members who were skipped.
 
 A sync requested while one is running does not run concurrently; the running
 sync runs once more when it finishes. The server answers webhooks at once
@@ -335,6 +363,71 @@ parent team, where GitHub also lists them.
 
 Orphaned user detection is skipped when a rule's team could not be found,
 since its members would otherwise be reported as orphaned.
+
+### Member Policy
+
+A member policy sets what group members' GitHub accounts must meet to be
+synced to teams:
+
+- **SSH keys**: `APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES` lists key types,
+  checked against both the authentication keys members push with and the
+  signing keys they sign commits with. The types are those of `ssh-keygen -t`:
+  `dsa`, `rsa`, `ecdsa`, `ecdsa-sk`, `ed25519`, and `ed25519-sk`. A size
+  limits a type to keys of that size or smaller: `rsa-2048` prohibits RSA
+  keys of 2048 bits or fewer, and `ecdsa-256` the P-256 curve. A member
+  without keys complies. GPG keys aren't checked.
+- **Profile name**: `APP_MEMBER_POLICY_NAME` sets what the name on the
+  member's GitHub profile must have:
+
+  | Value       | The profile name must have                         |
+  | ----------- | -------------------------------------------------- |
+  | `present`   | Two or more words, for a first and a last name     |
+  | `last-name` | Two or more words, among them the Okta last name   |
+  | `full-name` | The Okta first name, or nickname, and last name    |
+
+  Comparisons ignore case, accents, punctuation, word order, and extra
+  words, so `GARCÍA, Pepe (he/him)` has the last name `Garcia`. A last name
+  of several words matches on any of them, apart from particles such as
+  `de`. Use `last-name` when people go by a first name other than the one in
+  Okta. `full-name` accepts the Okta nickname too, and a short form of
+  three letters or more, such as `Chris` for `Christopher`, either way
+  round.
+
+Members who fail the policy are kept out of every synced team, so they are
+removed from teams they are in, and added back at the first sync after they
+fix their account. They stay in the organization, and in teams no rule
+syncs; the app never removes anyone from the organization, and leaves them
+out of the orphaned user report. With `APP_MEMBER_POLICY_ENFORCE=false`,
+they are only reported, which helps to roll out a policy. Removals still
+count toward the safety threshold, so a new policy that more of a team fails
+than the threshold allows removes no one from that team until enough members
+fix their accounts or the threshold is raised. A member whose account can't
+be read is synced as usual and reported as an error, so a failing API never
+removes anyone.
+
+`APP_MEMBER_POLICY_NAME_GRACE_DAYS` gives members whose only problem is their
+profile name that many days to fix it before they are kept out of their
+teams. Their grace period begins at the first sync that finds their name
+failing, and lasts at least the whole days set: it ends at midnight UTC.
+Fixing the name ends it, so failing again later begins a new one; changing
+it to another name that fails does not. Keys get no grace period. The sync
+report lists members in their grace period apart from those kept out, with
+the day theirs ends.
+
+With Slack configured, each member who fails the policy gets a direct message
+from the app with what to fix and, with a grace period, by when. For keys, it
+lists the ones to delete, by fingerprint, and the steps to create a key of an
+allowed type, add it to GitHub, and use it to push or to sign commits. It
+suggests `rsa-4096`, or, when the policy prohibits it, ECDSA on the P-256 curve
+(`ecdsa-256`), then `ecdsa-384` or `ecdsa-521`. It offers `ecdsa-sk`, a P-256
+key kept on a hardware security key, as an option, or as the suggestion when
+the policy allows nothing else. It never suggests `ed25519` or `ed25519-sk`.
+Members are found in Slack by their Okta email, which needs the `users:read`
+and `users:read.email` scopes; an app installed before them must be
+reinstalled. A member is told again only when what they must fix changes, when
+their grace period ends and they are kept out, or when they comply and later
+fail again. The app reads up to three public GitHub endpoints per member each
+sync, so it needs no new GitHub permission.
 
 ### PR Compliance
 
@@ -418,6 +511,10 @@ to cover a new behavior.
 - **No Slack messages**: check the token has `chat:write` and the bot is in
   the channel, or add `chat:write.public`. With `APP_REPORT_REPEAT=daily`, an
   unchanged report posts once a day.
+- **Members not sent member policy messages**: the logs say why. A
+  `missing_scope` error means the Slack app must be reinstalled to get
+  `users:read.email`; "member who fails the member policy is not in slack"
+  means no Slack user has the member's Okta email.
 - **Slash command fails with `dispatch_failed`**: Slack can't reach
   `/slack/commands`, or `APP_SLACK_SIGNING_SECRET` is wrong or unset; the
   service logs rejected signatures.

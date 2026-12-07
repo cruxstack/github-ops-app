@@ -97,13 +97,17 @@ the app.
 
 The app needs these scopes and no others:
 
-| Scope               | Purpose                                          |
-| ------------------- | ------------------------------------------------ |
-| `chat:write`        | Post messages to channels the bot is a member of |
-| `chat:write.public` | Post to public channels without joining          |
-| `commands`          | The slash command                                |
+| Scope               | Purpose                                            |
+| ------------------- | -------------------------------------------------- |
+| `chat:write`        | Post messages to channels the bot is a member of   |
+| `chat:write.public` | Post to public channels without joining            |
+| `commands`          | The slash command                                  |
+| `users:read`        | Find members to message about the member policy    |
+| `users:read.email`  | Find those members by the email they have in Okta  |
 
-Leave out `chat:write.public` to limit the app to channels it is invited to.
+Leave out `chat:write.public` to limit the app to channels it is invited to,
+and the `users:` scopes if you don't use a
+[member policy](../README.md#member-policy).
 
 ### 3. Configure the Service
 
@@ -147,6 +151,21 @@ someone not on the list runs a command, the reply shows their ID too.
 Invite the bot to private channels it posts in: type `/invite @GitHub Ops` in
 the channel, or use the channel's **Integrations** tab. Public channels work
 without an invitation through `chat:write.public`.
+
+## Member Policy Messages
+
+With a [member policy](../README.md#member-policy), the app sends each member
+who fails it a direct message, which arrives in the app's **Messages** tab.
+The manifest turns that tab on and stops members from writing in it, since
+the app doesn't read replies. Point members to a place to ask questions with
+`APP_SLACK_FOOTER_NOTE_MEMBER_POLICY`, such as
+`Questions? Ask in <#C01234ABCDE>.`
+
+An app created before the member policy lacks the `users:read` and
+`users:read.email` scopes. Add them under **OAuth & Permissions**, or update
+the manifest from
+[`assets/slack/manifest.json`](../assets/slack/manifest.json), then reinstall
+the app to the workspace.
 
 ## Slash Command
 

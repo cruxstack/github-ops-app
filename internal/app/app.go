@@ -103,8 +103,9 @@ type App struct {
 	github   domain.GitHubClient
 	okta     domain.OktaClient // nil when okta sync is not configured
 	notifier domain.Notifier   // nil when slack is not configured
-	// state remembers what each report last posted; nil unless reports
-	// repeat daily
+	// state remembers what each report last posted and which member policy
+	// notices were sent; nil unless reports repeat daily or members are
+	// notified
 	state domain.StateStore
 	// background runs webhook-triggered syncs; nil runs them inline
 	background Background
@@ -195,14 +196,17 @@ func New(cfg *config.Config, logger *slog.Logger, opts ...Option) (*App, error) 
 				OrphanedUsers:  cfg.Slack.ChannelOrphanedUsers,
 				SecurityAlerts: cfg.Slack.ChannelSecurityAlerts,
 			},
-			Messages:     notifiers.SlackMessages{PRBypassFooterNote: cfg.Slack.PRBypassFooterNote},
+			Messages: notifiers.SlackMessages{
+				PRBypassFooterNote:     cfg.Slack.PRBypassFooterNote,
+				MemberPolicyFooterNote: cfg.Slack.MemberPolicyFooterNote,
+			},
 			APIURL:       cfg.Slack.APIURL,
 			GitHubWebURL: cfg.GitHub.WebURL,
 			HTTPClient:   d.httpClient,
 		})
 	}
 
-	if a.state == nil && cfg.Reports.Repeat == config.ReportRepeatDaily {
+	if a.state == nil && (cfg.Reports.Repeat == config.ReportRepeatDaily || cfg.MemberPolicy.KeepsState()) {
 		switch {
 		case cfg.Reports.StateSSMPrefix != "":
 			st, err := state.NewSSM(context.Background(), cfg.Reports.StateSSMPrefix, nil)

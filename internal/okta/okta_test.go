@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/cruxstack/github-ops-app/internal/domain"
 )
 
 func testKeyPEM(t *testing.T, pkcs8 bool) []byte {
@@ -143,7 +145,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, field string) *Client {
 func TestGetGroupsByPattern(t *testing.T) {
 	srv := fakeOkta(t, map[string][]map[string]any{
 		"g-eng": {
-			user("ACTIVE", "a@x.com", map[string]any{"githubUsername": "alice"}),
+			user("ACTIVE", "a@x.com", map[string]any{"githubUsername": "Alice", "firstName": "Alice", "lastName": " Núñez ", "nickName": "Al"}),
 			user("PASSWORD_EXPIRED", "b@x.com", map[string]any{"githubUsername": " @bob "}),
 			user("LOCKED_OUT", "c@x.com", map[string]any{"githubUsername": "carol"}),
 			user("SUSPENDED", "d@x.com", map[string]any{"githubUsername": "dave"}),
@@ -169,8 +171,15 @@ func TestGetGroupsByPattern(t *testing.T) {
 		byName[g.Name] = i
 	}
 	eng := groups[byName["eng-platform"]]
-	if got := strings.Join(eng.Members, ","); got != "alice,bob,carol" {
-		t.Errorf("members = %s, want alice,bob,carol", got)
+	if got := strings.Join(eng.Members, ","); got != "Alice,bob,carol" {
+		t.Errorf("members = %s, want Alice,bob,carol", got)
+	}
+	want := domain.UserProfile{Email: "a@x.com", FirstName: "Alice", LastName: "Núñez", NickName: "Al"}
+	if got := eng.Profile("alice"); got != want {
+		t.Errorf("alice's profile = %+v, want %+v", got, want)
+	}
+	if got := eng.Profile("bob"); got.Email != "b@x.com" {
+		t.Errorf("bob's profile = %+v, want his email", got)
 	}
 	if len(eng.SkippedNoGitHubUsername) != 2 || !slices.Contains(eng.SkippedNoGitHubUsername, "g@x.com") ||
 		!strings.Contains(eng.SkippedNoGitHubUsername[1], "invalid github username") {
