@@ -45,6 +45,8 @@ func newHandler(svc backend, logger *slog.Logger) *handler {
 // event holds the fields that tell the supported event types apart.
 type event struct {
 	Job            *app.Job `json:"github_ops_app_job"`
+	HTTPMethod     string   `json:"httpMethod"`
+	RawPath        string   `json:"rawPath"`
 	RequestContext struct {
 		HTTP struct {
 			Method string `json:"method"`
@@ -72,6 +74,13 @@ func (h *handler) invoke(ctx context.Context, raw json.RawMessage) (any, error) 
 		h.runJob(ctx, *e.Job)
 		return nil, nil
 
+	case e.HTTPMethod != "" && e.RawPath == "":
+		var req awsevents.APIGatewayProxyRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("failed to decode api gateway rest api request: %w", err)
+		}
+		return toRESTResponse(h.serveHTTP(ctx, fromRESTRequest(req))), nil
+
 	case e.RequestContext.HTTP.Method != "":
 		var req awsevents.APIGatewayV2HTTPRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
@@ -87,7 +96,7 @@ func (h *handler) invoke(ctx context.Context, raw json.RawMessage) (any, error) 
 		return nil, h.runScheduled(ctx, evt)
 
 	default:
-		return nil, errors.New("unsupported lambda event: expected an api gateway http api (2.0) request, an eventbridge event, or a job")
+		return nil, errors.New("unsupported lambda event: expected an api gateway rest api (1.0) or http api (2.0) request, an eventbridge event, or a job")
 	}
 }
 
@@ -156,7 +165,8 @@ func newDispatcher(client func(ctx context.Context) (invoker, error)) app.Dispat
 	}
 }
 
-// serveHTTP passes an API Gateway request through the HTTP handler.
+// serveHTTP passes an API Gateway HTTP API request through the HTTP
+// handler. REST API requests are converted to one first.
 func (h *handler) serveHTTP(ctx context.Context, e awsevents.APIGatewayV2HTTPRequest) awsevents.APIGatewayV2HTTPResponse {
 	req, err := toHTTPRequest(ctx, e)
 	if err != nil {

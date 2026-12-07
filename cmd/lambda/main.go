@@ -1,8 +1,8 @@
 // Command lambda runs github-ops-app as an AWS Lambda function. It handles
-// API Gateway HTTP API (payload format 2.0) requests, which carry GitHub
-// webhooks, Slack commands, and admin requests; EventBridge events, which
-// run scheduled actions; and its own asynchronous invocations, which run
-// jobs started from Slack.
+// API Gateway REST API (payload format 1.0) and HTTP API (2.0) requests,
+// which carry GitHub webhooks, Slack commands, and admin requests;
+// EventBridge events, which run scheduled actions; and its own asynchronous
+// invocations, which run jobs started from Slack.
 package main
 
 import (

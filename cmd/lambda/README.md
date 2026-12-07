@@ -8,10 +8,14 @@ module deploys everything below.
 
 ## Events
 
-- **API Gateway HTTP API** (payload format 2.0) requests carry GitHub webhooks,
-  Slack slash commands, and admin requests. They are converted to HTTP
-  requests, with their query string, headers, cookies, and base64 bodies, and
-  served by the same router as the server.
+- **API Gateway REST API** (payload format 1.0) and **HTTP API** (payload
+  format 2.0) requests carry GitHub webhooks, Slack slash commands, and admin
+  requests. They are converted to HTTP requests, with their query string,
+  headers, cookies, and base64 bodies, and served by the same router as the
+  server. REST API requests are first converted to the 2.0 format, and their
+  responses back; a text response is returned as text, since a REST API
+  decodes a base64 body only for clients whose `Accept` header matches a
+  binary media type.
 - **EventBridge** events run a scheduled action named in their detail. AWS
   authorizes these invocations, so they don't need the admin token.
 - **Jobs** started by the slash command run in an asynchronous invocation of
@@ -66,11 +70,27 @@ since memory doesn't last between invocations.
 
 ### API Gateway
 
-1. Create an **HTTP API** with a Lambda proxy integration.
-2. Add the route `ANY /{proxy+}`, or at least `POST /webhooks`, and
-   `POST /slack/commands` for the slash command.
-3. If the stage is not `$default`, set `APP_BASE_PATH` to `/<stage>`.
-4. Set the GitHub App's webhook URL to `https://<api-url>/<stage>/webhooks`.
+A **REST API** can use a TLS security policy with post-quantum key exchange,
+such as `SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09`; an HTTP API can't.
+
+1. Create a regional **REST API** with a Lambda proxy integration.
+2. Add the resource `/{proxy+}` with the method `ANY`, or at least
+   `POST /webhooks`, and `POST /slack/commands` for the slash command.
+3. Set the binary media types to `*/*`, so request bodies reach the function
+   unchanged, as base64.
+4. Deploy it to a stage, and optionally map a custom domain to the stage
+   without a base path.
+5. Set the GitHub App's webhook URL to `https://<api-url>/webhooks`, where
+   `<api-url>` is the custom domain or the stage's invoke URL, followed by
+   `APP_BASE_PATH` when it is set.
+
+A REST API leaves the stage out of the request path, so `APP_BASE_PATH` is
+only needed when the resources themselves are under a prefix, such as
+`/v1/{proxy+}`.
+
+An **HTTP API** works too: add the route `ANY /{proxy+}`, and if the stage is
+not `$default`, set `APP_BASE_PATH` to `/<stage>`, since an HTTP API includes
+a named stage in the path; `<api-url>` is then the API's endpoint.
 
 ### EventBridge
 
@@ -109,17 +129,17 @@ Lambda with `STORAGE_MODE=aws-ssm`:
    `arn:aws:ssm:us-east-1:123456789012:parameter/github-ops-app/APP_GITHUB_APP_ID`.
 3. Grant the role `ssm:GetParameter` and `ssm:PutParameter` (and
    `ssm:AddTagsToResource` with `AWS_SSM_TAGS`) on the prefix.
-4. Visit `https://<api-url>/<stage>/setup` and create the app.
+4. Visit `https://<api-url>/setup` and create the app.
 
 The next invocation after the app is created loads its credentials. When
 `APP_BASE_PATH` is set, the installer's "disable" button posts to a path
-without the stage; set `GITHUB_APP_INSTALLER_ENABLED=false` instead.
+without it; set `GITHUB_APP_INSTALLER_ENABLED=false` instead.
 
 The [Slack setup](../../docs/slack-setup.md#option-a-setup-page) works the
 same way with `APP_SLACK_SETUP_ENABLED=true`: set `APP_SLACK_TOKEN` and
 `APP_SLACK_SIGNING_SECRET` to the ARNs of `<prefix>APP_SLACK_TOKEN` and
 `<prefix>APP_SLACK_SIGNING_SECRET`, and visit
-`https://<api-url>/<stage>/slack/setup`. The invocation that finishes the
+`https://<api-url>/slack/setup`. The invocation that finishes the
 install loads the token; redeploy afterwards so every instance does.
 
 ## Troubleshooting
@@ -128,7 +148,8 @@ install loads the token; redeploy afterwards so every instance does.
   Gateway uses a proxy integration, which passes the body unchanged.
 - **`503 service not configured`**: the configuration did not load; the logs
   list every problem.
-- **`404` on every route**: `APP_BASE_PATH` doesn't match the stage.
+- **`404` on every route**: `APP_BASE_PATH` doesn't match the path prefix:
+  an HTTP API's named stage, or the REST API's resource prefix.
 - **Timeouts**: raise the timeout; a sync of many large groups takes minutes.
 - **The slash command answers but nothing runs**: the role can't invoke the
   function; the logs show the failed dispatch.
