@@ -176,7 +176,7 @@ func (c *Client) GetGroupsByPattern(ctx context.Context, pattern string) ([]*dom
 		return nil, fmt.Errorf("pattern '%s': %w", pattern, domain.ErrInvalidPattern)
 	}
 
-	groups, err := c.listGroups(ctx)
+	groups, err := retry(ctx, c, func() ([]okta.Group, error) { return c.listGroups(ctx) })
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (c *Client) GetGroupsByPattern(ctx context.Context, pattern string) ([]*dom
 		}
 
 		info := &domain.GroupInfo{ID: groups[i].GetId(), Name: name}
-		members, err := c.getGroupMembers(ctx, info.ID)
+		members, err := retry(ctx, c, func() (*domain.GroupMembersResult, error) { return c.getGroupMembers(ctx, info.ID) })
 		if err != nil {
 			info.Err = err
 		} else {
@@ -205,11 +205,11 @@ func (c *Client) GetGroupsByPattern(ctx context.Context, pattern string) ([]*dom
 // GetGroupInfo fetches a single Okta group by its exact name, with its
 // members.
 func (c *Client) GetGroupInfo(ctx context.Context, name string) (*domain.GroupInfo, error) {
-	group, err := c.getGroupByName(ctx, name)
+	group, err := retry(ctx, c, func() (*okta.Group, error) { return c.getGroupByName(ctx, name) })
 	if err != nil {
 		return nil, err
 	}
-	members, err := c.getGroupMembers(ctx, group.GetId())
+	members, err := retry(ctx, c, func() (*domain.GroupMembersResult, error) { return c.getGroupMembers(ctx, group.GetId()) })
 	if err != nil {
 		return nil, err
 	}

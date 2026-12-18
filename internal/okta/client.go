@@ -3,6 +3,8 @@
 package okta
 
 import (
+	"cmp"
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/okta/okta-sdk-golang/v8/okta"
@@ -53,6 +56,10 @@ type Options struct {
 type Client struct {
 	api             *okta.APIClient
 	githubUserField string
+	// tokenFailing is set when a call fails every retry for an access
+	// token, and cleared when one succeeds.
+	tokenFailing atomic.Bool
+	sleep        func(context.Context, time.Duration) error
 }
 
 var _ domain.OktaClient = (*Client)(nil)
@@ -94,11 +101,13 @@ func New(opts Options) (*Client, error) {
 		okta.WithRateLimitMaxRetries(rateLimitMaxRetries),
 		okta.WithRateLimitMaxBackOff(rateLimitMaxBackoff),
 	}
+	httpClient := &http.Client{Timeout: requestTimeout * time.Second}
 	if opts.HTTPClient != nil {
-		setters = append(setters, okta.WithHttpClientPtr(opts.HTTPClient))
-	} else {
-		setters = append(setters, okta.WithHttpClientPtr(&http.Client{Timeout: requestTimeout * time.Second}))
+		hc := *opts.HTTPClient
+		httpClient = &hc
 	}
+	httpClient.Transport = &tokenTransport{base: cmp.Or(httpClient.Transport, http.DefaultTransport)}
+	setters = append(setters, okta.WithHttpClientPtr(httpClient))
 
 	cfg, err := okta.NewConfiguration(setters...)
 	if err != nil {
@@ -120,6 +129,7 @@ func New(opts Options) (*Client, error) {
 	return &Client{
 		api:             okta.NewAPIClient(cfg),
 		githubUserField: opts.GitHubUserField,
+		sleep:           sleep,
 	}, nil
 }
 
