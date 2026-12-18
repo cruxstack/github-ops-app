@@ -265,6 +265,7 @@ curl -X POST -H "Authorization: Bearer $APP_ADMIN_TOKEN" \
 
 ### Authentication failed / Invalid client
 
+- The error gives Okta's reason, such as `invalid_client` or `invalid_scope`
 - Verify `APP_OKTA_CLIENT_ID` matches the Client ID in Okta
 - Check the private key is the one generated for this specific app
 - Ensure the key format is correct (PEM with proper headers)
@@ -294,6 +295,9 @@ Okta has API rate limits. If you hit limits:
 - Reduce sync frequency
 - Rate-limited requests are retried up to 3 times, after the reset time Okta
   returns, waiting at most 30 seconds
+- Access token requests are also retried after a server error, waiting 1, 2,
+  then 4 seconds. Once one fails every retry, token requests aren't retried
+  until one succeeds, so an outage doesn't stall the sync
 
 ### Permission denied errors
 
