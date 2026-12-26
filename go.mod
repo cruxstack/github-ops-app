@@ -9,7 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/lambda v1.122.1
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.2
 	github.com/cenkalti/backoff/v5 v5.0.3
-	github.com/cruxstack/github-app-setup-go v0.8.0
+	github.com/cruxstack/github-app-setup-go v0.8.4
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-github/v93 v93.0.0
